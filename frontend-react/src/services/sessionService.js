@@ -1,4 +1,5 @@
 import api from '../config/api';
+import { invalidateBadgeRelatedQueries } from '../config/queryClient';
 
 export const sessionService = {
   /**
@@ -36,6 +37,7 @@ export const sessionService = {
    */
   complete: async (sessionId) => {
     const response = await api.patch(`/session/${sessionId}/complete`);
+    invalidateBadgeRelatedQueries();
     return response.data;
   },
 
@@ -45,6 +47,7 @@ export const sessionService = {
    */
   rate: async (sessionId, rating, comment = '') => {
     const response = await api.post(`/session/${sessionId}/rate`, { rating, comment });
+    invalidateBadgeRelatedQueries();
     return response.data;
   },
 

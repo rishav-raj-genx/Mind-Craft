@@ -110,26 +110,59 @@ function globalErrorHandler(err, _req, res, _next) {
   // Prisma database errors
   if (err.code && typeof err.code === 'string' && err.code.startsWith('P')) {
     if (err.code === 'P2002') {
+      const target = Array.isArray(err.meta?.target)
+        ? err.meta.target.join(', ')
+        : (err.meta?.target || err.meta?.modelName || 'record');
       return res.status(409).json({
         success: false,
-        error: 'A unique constraint was violated.',
+        code: err.code,
+        error: `Duplicate record conflict on ${target}`,
+      });
+    }
+    if (err.code === 'P2000') {
+      const column = err.meta?.column_name || err.meta?.target || err.meta?.field_name || 'input field';
+      return res.status(400).json({
+        success: false,
+        code: err.code,
+        error: `Input value is too long for ${column}`,
+      });
+    }
+    if (err.code === 'P2028') {
+      return res.status(503).json({
+        success: false,
+        code: err.code,
+        error: 'Database transaction timed out, please retry',
       });
     }
     if (err.code === 'P2025') {
       return res.status(404).json({
         success: false,
-        error: 'Record not found.',
+        code: err.code,
+        error: err.meta?.cause ? `Record not found: ${err.meta.cause}` : 'Record not found.',
       });
     }
     if (err.code === 'P2034') {
       return res.status(409).json({
         success: false,
+        code: err.code,
         error: 'A concurrent database update conflicted. Please retry.',
       });
     }
+    if (err.code === 'P2003') {
+      const field = err.meta?.field_name || err.meta?.constraint || 'related record';
+      return res.status(400).json({
+        success: false,
+        code: err.code,
+        error: `Invalid reference on ${field}`,
+      });
+    }
+    const detail = err.meta?.cause
+      || (err.meta?.target ? `field ${Array.isArray(err.meta.target) ? err.meta.target.join(', ') : err.meta.target}` : null)
+      || (process.env.NODE_ENV !== 'production' ? err.message : null);
     return res.status(400).json({
       success: false,
-      error: 'Database operation failed.',
+      code: err.code,
+      error: detail ? `Database error (${err.code}): ${detail}` : `Database error (${err.code})`,
     });
   }
 
@@ -138,9 +171,11 @@ function globalErrorHandler(err, _req, res, _next) {
   res.status(statusCode).json({
     success: false,
     error:
-      process.env.NODE_ENV === 'production'
-        ? 'An internal server error occurred.'
-        : err.message || 'Unknown error',
+      statusCode < 500
+        ? err.message || 'Bad request'
+        : process.env.NODE_ENV === 'production'
+          ? 'An internal server error occurred.'
+          : err.message || 'Unknown error',
   });
 }
 

@@ -108,6 +108,7 @@ const {
 const { runWeeklyAudit, BONUS_TOKENS } = require('../src/services/weeklyWarriorService');
 
 const SEEDED_BADGE_IDS = [
+  'first_step',
   'weekly_warrior',
   '7_day_streak',
   'spark_starter',
@@ -118,24 +119,26 @@ const SEEDED_BADGE_IDS = [
   'master_tutor',
   'streak_champion',
   'session_pro',
+  'study_scholar',
   'dsa_master',
   'late_night_learner',
   'problem_solver',
+  'helpful_peer',
   'mentor',
   'top_rated',
   'social_butterfly',
   'wealthy_mind',
 ];
 
-describe('17-Badge Inventory Alignment & UserBadge Persistence', () => {
+describe('20-Badge Inventory Alignment & UserBadge Persistence', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockUserBadges.length = 0;
     Object.keys(mockBadgesTable).forEach((k) => delete mockBadgesTable[k]);
   });
 
-  it('has valid definitions for all 17 seeded badges', () => {
-    expect(BADGE_DEFINITIONS).toHaveLength(17);
+  it('has valid definitions for all 20 seeded badges', () => {
+    expect(BADGE_DEFINITIONS).toHaveLength(20);
 
     const definedIds = BADGE_DEFINITIONS.map((b) => b.id);
     for (const expectedId of SEEDED_BADGE_IDS) {
@@ -156,8 +159,10 @@ describe('17-Badge Inventory Alignment & UserBadge Persistence', () => {
   it('persists newly unlocked badges into UserBadge and surfaces them in getBadgeHistory', async () => {
     const result = await calculateBadges('clerk-badge-user');
 
-    expect(result.badges).toHaveLength(17);
+    expect(result.badges).toHaveLength(20);
     expect(result.totalEarned).toBeGreaterThanOrEqual(4); // streak_champion, spark_starter, 7_day_streak, wealthy_mind
+    expect(result.earnedCount).toBe(result.earnedBadges.length);
+    expect(result.totalEarned).toBe(result.earnedBadges.length);
 
     expect(mockPrisma.userBadge.upsert).toHaveBeenCalled();
 

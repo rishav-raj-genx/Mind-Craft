@@ -290,6 +290,21 @@ const mockPrisma = {
   tokenTransaction: {
     findMany: jest.fn().mockResolvedValue([]),
   },
+  doubtAnswer: {
+    count: jest.fn().mockResolvedValue(0),
+  },
+  activityDay: {
+    findUnique: jest.fn().mockResolvedValue(null),
+    upsert: jest.fn().mockImplementation(async ({ create }) => create),
+    findMany: jest.fn().mockResolvedValue([]),
+  },
+  badge: {
+    upsert: jest.fn().mockImplementation(async ({ create }) => create),
+  },
+  userBadge: {
+    findMany: jest.fn().mockResolvedValue([]),
+    upsert: jest.fn().mockImplementation(async ({ create }) => create),
+  },
   $transaction: jest.fn().mockImplementation(async (callback) => {
     if (typeof callback === 'function') {
       return callback(mockPrisma);
@@ -316,7 +331,7 @@ describe('Full Authentication & Onboarding Lifecycle Integration', () => {
 
   beforeAll(() => {
     app = express();
-    app.use(express.json());
+    app.use(express.json({ limit: '3mb' }));
     app.use('/api/auth', authRoutes);
     app.use('/api/user', userRoutes);
     app.use('/api/users', userRoutes);
@@ -621,5 +636,219 @@ describe('Full Authentication & Onboarding Lifecycle Integration', () => {
     } finally {
       userCreateBarrier = null;
     }
+  });
+
+  it('Test 8: Seeded IIT Bombay, CSE, [DSA, WEB], long avatar URL, and duplicate/retry submission return 200 OK with Day 1 streak', async () => {
+    const clerkUserId = 'user_test_iitb_4000';
+    const email = 'iitb.student@iitb.ac.in';
+    const seededCollege = {
+      id: 'col-iitb',
+      name: 'Indian Institute of Technology Bombay',
+      location: 'Mumbai, Maharashtra, India',
+    };
+    const seededDepartment = { id: 'dept-cse', name: 'CSE' };
+    const seededDsa = { id: 'skill-DSA', name: 'DSA', normalizedName: 'dsa' };
+    const seededWeb = { id: 'skill-WEB', name: 'WEB', normalizedName: 'web' };
+
+    dbUser = null;
+    dbUserSkills = [];
+    dbColleges.clear();
+    dbDepartments.clear();
+    dbSkills.clear();
+    dbColleges.set(seededCollege.id, seededCollege);
+    dbDepartments.set(seededDepartment.id, seededDepartment);
+    dbSkills.set(seededDsa.id, seededDsa);
+    dbSkills.set(seededWeb.id, seededWeb);
+
+    verifyToken.mockResolvedValue({ sub: clerkUserId, email, name: 'IITB Student' });
+    jest.clearAllMocks();
+
+    const longAvatarUrl = `data:image/webp;base64,${'A'.repeat(16384)}`;
+    const payload = {
+      name: 'IITB Student',
+      gender: 'Female',
+      college: 'Indian Institute of Technology Bombay',
+      collegeLocation: 'Mumbai, Maharashtra, India',
+      department: 'CSE',
+      year: 2,
+      teaches: ['DSA'],
+      learns: ['WEB'],
+      photoUrl: longAvatarUrl,
+    };
+
+    const firstRes = await request(app)
+      .post('/api/user/register')
+      .set('Authorization', 'Bearer valid_clerk_jwt_iitb')
+      .send(payload);
+
+    expect(firstRes.status).toBe(200);
+    expect(firstRes.body.success).toBe(true);
+    expect(firstRes.body.registered).toBe(true);
+    expect(firstRes.body.user).toMatchObject({
+      clerkUserId,
+      college: 'Indian Institute of Technology Bombay',
+      department: 'CSE',
+      photoUrl: longAvatarUrl,
+      teaches: ['DSA'],
+      learns: ['WEB'],
+      currentStreak: 1,
+      longestStreak: 1,
+      profileComplete: true,
+    });
+
+    // Verify transaction uses resilient wait/timeout options and ActivityDay is upserted
+    expect(mockPrisma.$transaction).toHaveBeenCalledWith(
+      expect.any(Function),
+      { maxWait: 10000, timeout: 15000 },
+    );
+    expect(mockPrisma.activityDay.upsert).toHaveBeenCalled();
+
+    // Duplicate / retry submission must remain idempotent with 200 OK
+    const retryRes = await request(app)
+      .post('/api/user/register')
+      .set('Authorization', 'Bearer valid_clerk_jwt_iitb')
+      .send(payload);
+
+    expect(retryRes.status).toBe(200);
+    expect(retryRes.body.success).toBe(true);
+    expect(retryRes.body.user.college).toBe('Indian Institute of Technology Bombay');
+    expect(retryRes.body.user.department).toBe('CSE');
+    expect(retryRes.body.user.photoUrl).toBe(longAvatarUrl);
+    expect(retryRes.body.user.teaches).toEqual(['DSA']);
+    expect(retryRes.body.user.learns).toEqual(['WEB']);
+  });
+
+  it('Test 9: Recovers from P2002 race on College/Department/Skill create outside $transaction and enforces 2MB avatar limit', async () => {
+    const clerkUserId = 'user_test_p2002_recovery_5000';
+    const email = 'race.lookup@iitb.ac.in';
+    const seededCollege = {
+      id: 'col-iitb',
+      name: 'Indian Institute of Technology Bombay',
+      location: 'Mumbai, Maharashtra, India',
+    };
+    const seededDepartment = { id: 'dept-cse', name: 'CSE' };
+    const seededDsa = { id: 'skill-DSA', name: 'DSA', normalizedName: 'dsa' };
+    const seededWeb = { id: 'skill-WEB', name: 'WEB', normalizedName: 'web' };
+
+    dbUser = null;
+    dbUserSkills = [];
+    dbColleges.clear();
+    dbDepartments.clear();
+    dbSkills.clear();
+    dbColleges.set(seededCollege.id, seededCollege);
+    dbDepartments.set(seededDepartment.id, seededDepartment);
+    dbSkills.set(seededDsa.id, seededDsa);
+    dbSkills.set(seededWeb.id, seededWeb);
+
+    verifyToken.mockResolvedValue({ sub: clerkUserId, email, name: 'Recovery Student' });
+
+    // Simulate findFirst missing on initial lookup so create() throws P2002, then re-fetch succeeds
+    const defaultCollegeFindFirst = mockPrisma.college.findFirst.getMockImplementation();
+    const defaultDeptFindFirst = mockPrisma.department.findFirst.getMockImplementation();
+    const defaultSkillFindFirst = mockPrisma.skill.findFirst.getMockImplementation();
+
+    let collegeCalls = 0;
+    mockPrisma.college.findFirst.mockImplementation(async (args) => {
+      collegeCalls += 1;
+      if (collegeCalls === 1) return null;
+      return defaultCollegeFindFirst(args);
+    });
+
+    let deptCalls = 0;
+    mockPrisma.department.findFirst.mockImplementation(async (args) => {
+      deptCalls += 1;
+      if (deptCalls === 1) return null;
+      return defaultDeptFindFirst(args);
+    });
+
+    const missedSkills = new Set();
+    mockPrisma.skill.findFirst.mockImplementation(async (args) => {
+      const cond = args?.where?.OR?.[0];
+      const key = String(cond?.name?.equals || cond?.name || '').toLowerCase();
+      if (key && !missedSkills.has(key)) {
+        missedSkills.add(key);
+        return null;
+      }
+      return defaultSkillFindFirst(args);
+    });
+
+    try {
+      const res = await request(app)
+        .post('/api/user/register')
+        .set('Authorization', 'Bearer valid_clerk_jwt_recovery')
+        .send({
+          name: 'Recovery Student',
+          college: 'Indian Institute of Technology Bombay',
+          collegeLocation: 'Mumbai, Maharashtra, India',
+          department: 'CSE',
+          year: 3,
+          teaches: ['DSA'],
+          learns: ['WEB'],
+        });
+
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.user.college).toBe('Indian Institute of Technology Bombay');
+      expect(res.body.user.department).toBe('CSE');
+      expect(res.body.user.teaches).toEqual(['DSA']);
+      expect(res.body.user.learns).toEqual(['WEB']);
+
+      // Oversized base64 avatar (> 2MB) returns clear 413 error instead of DB P2000 crash
+      const oversizedAvatar = `data:image/webp;base64,${'B'.repeat(2 * 1024 * 1024 + 64)}`;
+      const tooLargeRes = await request(app)
+        .post('/api/user/register')
+        .set('Authorization', 'Bearer valid_clerk_jwt_recovery')
+        .send({
+          name: 'Recovery Student',
+          college: 'Indian Institute of Technology Bombay',
+          department: 'CSE',
+          photoUrl: oversizedAvatar,
+        });
+
+      expect(tooLargeRes.status).toBe(413);
+      expect(tooLargeRes.body.success).toBe(false);
+      expect(tooLargeRes.body.error).toContain('2 MB');
+    } finally {
+      mockPrisma.college.findFirst.mockImplementation(defaultCollegeFindFirst);
+      mockPrisma.department.findFirst.mockImplementation(defaultDeptFindFirst);
+      mockPrisma.skill.findFirst.mockImplementation(defaultSkillFindFirst);
+    }
+  });
+
+  it('Test 10: globalErrorHandler exposes real Prisma diagnostics for P2002, P2000, P2028, and never hides errors behind "Database operation failed."', async () => {
+    const errorApp = express();
+    errorApp.get('/err/p2002', (_req, _res, next) => {
+      next(Object.assign(new Error('Unique constraint failed'), { code: 'P2002', meta: { target: ['email'] } }));
+    });
+    errorApp.get('/err/p2000', (_req, _res, next) => {
+      next(Object.assign(new Error('Value too long'), { code: 'P2000', meta: { column_name: 'photoUrl' } }));
+    });
+    errorApp.get('/err/p2028', (_req, _res, next) => {
+      next(Object.assign(new Error('Transaction API error'), { code: 'P2028' }));
+    });
+    errorApp.get('/err/other', (_req, _res, next) => {
+      next(Object.assign(new Error('Other prisma failure'), { code: 'P2011', meta: { cause: 'Null constraint on name' } }));
+    });
+    errorApp.use(globalErrorHandler);
+
+    const [r2002, r2000, r2028, rOther] = await Promise.all([
+      request(errorApp).get('/err/p2002'),
+      request(errorApp).get('/err/p2000'),
+      request(errorApp).get('/err/p2028'),
+      request(errorApp).get('/err/other'),
+    ]);
+
+    expect(r2002.status).toBe(409);
+    expect(r2002.body.error).toBe('Duplicate record conflict on email');
+
+    expect(r2000.status).toBe(400);
+    expect(r2000.body.error).toBe('Input value is too long for photoUrl');
+
+    expect(r2028.status).toBe(503);
+    expect(r2028.body.error).toBe('Database transaction timed out, please retry');
+
+    expect(rOther.status).toBe(400);
+    expect(rOther.body.error).not.toBe('Database operation failed.');
+    expect(rOther.body.error).toContain('P2011');
   });
 });

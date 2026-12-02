@@ -14,6 +14,7 @@ const { getPagination } = require('../utils/pagination');
 const { broadcastToGlobal } = require('../services/chatService');
 const { emitToUser } = require('../config/socket');
 const { resolveUser } = require('../utils/userResolver');
+const { evaluateAndPersistBadges } = require('../services/badgeCalculator');
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -301,6 +302,10 @@ router.post(
         });
       }).catch(() => {});
 
+      try {
+        await evaluateAndPersistBadges(user.clerkUserId || user.id);
+      } catch (_e) {}
+
       res.status(201).json({ success: true, data: formatted });
     } catch (err) {
       next(err);
@@ -516,6 +521,10 @@ router.post('/:id/answer', requireAuth, [
       await awardForumAnswer(user.clerkUserId, id);
     } catch (_err) {}
 
+    try {
+      await evaluateAndPersistBadges(user.clerkUserId || user.id);
+    } catch (_err) {}
+
     broadcastToGlobal(doubt.author.clerkUserId, {
       type: 'global_forum_doubt',
       subType: 'new_answer',
@@ -688,6 +697,13 @@ const handleAcceptAnswer = async (req, res, next) => {
     try {
       if (answer.author?.clerkUserId) {
         await awardForumAnswer(answer.author.clerkUserId, id, `forum_${id}_${answerId}`);
+      }
+    } catch (_err) {}
+
+    try {
+      const answerAuthorId = answer.author?.clerkUserId || answer.authorId;
+      if (answerAuthorId) {
+        await evaluateAndPersistBadges(answerAuthorId);
       }
     } catch (_err) {}
 

@@ -1,4 +1,5 @@
 import api from '../config/api';
+import { invalidateBadgeRelatedQueries, queryClient } from '../config/queryClient';
 
 export const matchService = {
   getMatches: async (uid, filters = {}) => {
@@ -19,6 +20,8 @@ export const matchService = {
 
   acceptRequest: async (requestId) => {
     const response = await api.post('/match/accept', { requestId });
+    queryClient.invalidateQueries({ queryKey: ['matches'] });
+    invalidateBadgeRelatedQueries();
     return response.data;
   },
 

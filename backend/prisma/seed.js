@@ -78,6 +78,15 @@ const SKILLS = [
 ];
 
 const BADGES = [
+  // Onboarding & Milestone Badges
+  {
+    id: 'first_step',
+    name: 'First Step',
+    level: 1,
+    emoji: '👋',
+    description: 'Completed your Mindcraft profile and joined the community',
+  },
+
   // Streak & Milestone Badges
   {
     id: 'weekly_warrior',
@@ -152,6 +161,13 @@ const BADGES = [
     description: 'Complete tutoring sessions',
   },
   {
+    id: 'study_scholar',
+    name: 'Study Scholar',
+    level: 1,
+    emoji: '⏱️',
+    description: 'Log study hours in completed sessions',
+  },
+  {
     id: 'dsa_master',
     name: 'DSA Master',
     level: 1,
@@ -173,6 +189,13 @@ const BADGES = [
     description: 'Answer doubts in the forum',
   },
   {
+    id: 'helpful_peer',
+    name: 'Helpful Peer',
+    level: 1,
+    emoji: '💡',
+    description: 'Post doubts and deliver accepted solutions',
+  },
+  {
     id: 'mentor',
     name: 'Mentor',
     level: 1,
@@ -191,7 +214,7 @@ const BADGES = [
     name: 'Social Butterfly',
     level: 1,
     emoji: '🤝',
-    description: 'Study with unique mates',
+    description: 'Connect and study with peer mates',
   },
   {
     id: 'wealthy_mind',

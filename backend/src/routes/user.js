@@ -8,7 +8,8 @@ const { getBalance, getTransactionHistory } = require('../services/tokenEconomy'
 const { getUserSkillGraph } = require('../services/matchingEngine');
 const { invalidateMatchingFeeds } = require('../services/matchingCache');
 const { invalidateAuthUserCache } = require('../services/authUserCache');
-const { calculateStreak, recordCheckIn } = require('../services/streakCalculator');
+const { calculateStreak, recordCheckIn, toDateString } = require('../services/streakCalculator');
+const { evaluateAndPersistBadges } = require('../services/badgeCalculator');
 const { getPagination } = require('../utils/pagination');
 
 const PROFILE_INCLUDE = {
@@ -16,6 +17,9 @@ const PROFILE_INCLUDE = {
   department: true,
   skills: { include: { skill: true } },
 };
+
+const TRANSACTION_OPTIONS = { maxWait: 10000, timeout: 15000 };
+const MAX_MEDIA_BYTES = 2 * 1024 * 1024;
 
 async function safeInvalidateMatchingFeeds(userId) {
   if (typeof invalidateMatchingFeeds === 'function') {
@@ -28,7 +32,7 @@ async function safeInvalidateAuthUser(clerkUserId) {
 }
 
 function isRetryablePrismaRace(error) {
-  return ['P2002', 'P2025', 'P2034'].includes(error?.code);
+  return ['P2002', 'P2025', 'P2028', 'P2034'].includes(error?.code);
 }
 
 async function withPrismaRaceRetry(operation, attempts = 3) {
@@ -43,6 +47,50 @@ async function withPrismaRaceRetry(operation, attempts = 3) {
   throw new Error('Database operation could not be completed after retries');
 }
 
+function validateMediaUrl(value, fieldLabel) {
+  if (value === undefined || value === null) return undefined;
+  const normalized = String(value).trim();
+  if (!normalized) return '';
+  if (Buffer.byteLength(normalized, 'utf8') > MAX_MEDIA_BYTES) {
+    const err = new Error(`${fieldLabel} is too large. Maximum allowed size is 2 MB.`);
+    err.statusCode = 413;
+    throw err;
+  }
+  return normalized;
+}
+
+function resolveValidatedPhotoUrl(body = {}) {
+  const raw = body.photoUrl !== undefined ? body.photoUrl : body.avatarUrl;
+  return validateMediaUrl(raw, 'Profile photo');
+}
+
+function getIstDateString(date = new Date()) {
+  if (typeof toDateString === 'function') {
+    return toDateString(date);
+  }
+  const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+  return new Date(date.getTime() + IST_OFFSET_MS).toISOString().split('T')[0];
+}
+
+async function upsertInitialActivityDay(tx, userId) {
+  if (!tx.activityDay?.upsert) return;
+  const dateStr = getIstDateString(new Date());
+  const activityDate = new Date(`${dateStr}T00:00:00.000Z`);
+  const existingDay = typeof tx.activityDay.findUnique === 'function'
+    ? await tx.activityDay.findUnique({
+        where: { userId_activityDate: { userId, activityDate } },
+        select: { activityTypes: true },
+      })
+    : null;
+
+  const activityTypes = Array.from(new Set([...(existingDay?.activityTypes || []), 'app_open']));
+  await tx.activityDay.upsert({
+    where: { userId_activityDate: { userId, activityDate } },
+    update: { activityTypes: { set: activityTypes } },
+    create: { userId, activityDate, activityTypes },
+  });
+}
+
 function normalizeSkillNames(skills) {
   return [...new Set(
     (Array.isArray(skills) ? skills : [])
@@ -51,31 +99,82 @@ function normalizeSkillNames(skills) {
   )];
 }
 
-async function replaceUserSkills(tx, userId, kind, skills) {
-  if (!Array.isArray(skills)) return;
-  const normalizedSkills = normalizeSkillNames(skills);
+async function findOrCreateSkill(skillModel, skillName) {
+  if (!skillModel) return null;
+  if (typeof skillModel.findFirst === 'function') {
+    const existing = await skillModel.findFirst({
+      where: {
+        OR: [
+          { name: { equals: skillName, mode: 'insensitive' } },
+          { normalizedName: { equals: skillName, mode: 'insensitive' } },
+        ],
+      },
+    });
+    if (existing) return existing;
+  }
+
+  if (typeof skillModel.create === 'function') {
+    try {
+      return await skillModel.create({
+        data: { name: skillName, normalizedName: skillName },
+      });
+    } catch (err) {
+      if (err?.code === 'P2002') {
+        if (typeof skillModel.findFirst === 'function') {
+          const raced = await skillModel.findFirst({
+            where: {
+              OR: [
+                { name: { equals: skillName, mode: 'insensitive' } },
+                { normalizedName: { equals: skillName, mode: 'insensitive' } },
+              ],
+            },
+          });
+          if (raced) return raced;
+        }
+        if (typeof skillModel.findUnique === 'function') {
+          const byName = await skillModel.findUnique({ where: { name: skillName } }).catch(() => null);
+          if (byName) return byName;
+          const byNormalized = await skillModel.findUnique({ where: { normalizedName: skillName } }).catch(() => null);
+          if (byNormalized) return byNormalized;
+        }
+      }
+      throw err;
+    }
+  }
+
+  return skillModel.upsert({
+    where: { name: skillName },
+    create: { name: skillName, normalizedName: skillName },
+    update: { normalizedName: skillName },
+  });
+}
+
+async function resolveSkillSelections(prismaClient, teaches, learns) {
+  const teachNames = Array.isArray(teaches) ? normalizeSkillNames(teaches) : null;
+  const learnNames = Array.isArray(learns) ? normalizeSkillNames(learns) : null;
+  const allNames = [...new Set([...(teachNames || []), ...(learnNames || [])])];
+
+  const skillMap = new Map();
+  for (const skillName of allNames) {
+    const resolved = await findOrCreateSkill(prismaClient.skill, skillName);
+    if (resolved) {
+      skillMap.set(skillName, resolved);
+    }
+  }
+
+  return {
+    teachSkills: teachNames ? teachNames.map((n) => skillMap.get(n)).filter(Boolean) : null,
+    learnSkills: learnNames ? learnNames.map((n) => skillMap.get(n)).filter(Boolean) : null,
+  };
+}
+
+async function syncUserSkillsInTx(tx, userId, kind, resolvedSkills) {
+  if (!Array.isArray(resolvedSkills)) return;
   await tx.userSkill.deleteMany({
     where: { userId, kind },
   });
 
-  for (const skillName of normalizedSkills) {
-    const skill = tx.skill.findFirst
-      ? await tx.skill.findFirst({
-          where: {
-            OR: [
-              { name: { equals: skillName, mode: 'insensitive' } },
-              { normalizedName: { equals: skillName, mode: 'insensitive' } },
-            ],
-          },
-        })
-      : null;
-    const resolvedSkill = skill || (tx.skill.create
-      ? await tx.skill.create({ data: { name: skillName, normalizedName: skillName } })
-      : await tx.skill.upsert({
-          where: { name: skillName },
-          create: { name: skillName, normalizedName: skillName },
-          update: { normalizedName: skillName },
-        }));
+  for (const resolvedSkill of resolvedSkills) {
     await tx.userSkill.upsert({
       where: {
         userId_skillId_kind: {
@@ -91,14 +190,34 @@ async function replaceUserSkills(tx, userId, kind, skills) {
 }
 
 async function findOrCreateByInsensitiveName(model, cleanName, createData, updateData) {
-  const existing = model.findFirst
-    ? await model.findFirst({
-        where: { name: { equals: cleanName, mode: 'insensitive' } },
-      })
-    : null;
-  if (existing) return existing;
+  if (!model) return null;
+  if (typeof model.findFirst === 'function') {
+    const existing = await model.findFirst({
+      where: { name: { equals: cleanName, mode: 'insensitive' } },
+    });
+    if (existing) return existing;
+  }
 
-  if (model.create) return model.create({ data: createData });
+  if (typeof model.create === 'function') {
+    try {
+      return await model.create({ data: createData });
+    } catch (err) {
+      if (err?.code === 'P2002') {
+        if (typeof model.findFirst === 'function') {
+          const raced = await model.findFirst({
+            where: { name: { equals: cleanName, mode: 'insensitive' } },
+          });
+          if (raced) return raced;
+        }
+        if (typeof model.findUnique === 'function') {
+          const byName = await model.findUnique({ where: { name: cleanName } }).catch(() => null);
+          if (byName) return byName;
+        }
+      }
+      throw err;
+    }
+  }
+
   return model.upsert({
     where: { name: cleanName },
     create: createData,
@@ -106,44 +225,54 @@ async function findOrCreateByInsensitiveName(model, cleanName, createData, updat
   });
 }
 
-async function upsertCollegeAndDepartment(tx, college, collegeLocation, department, defaults = {}) {
+async function upsertCollegeAndDepartment(client, college, collegeLocation, department, defaults = {}) {
   let collegeId = defaults.collegeId ?? null;
   if (college && typeof college === 'string' && college.trim()) {
     const cleanCollege = college.trim();
     const cleanLoc = collegeLocation && typeof collegeLocation === 'string' ? collegeLocation.trim() : null;
     const c = await findOrCreateByInsensitiveName(
-      tx.college,
+      client.college,
       cleanCollege,
       { name: cleanCollege, ...(cleanLoc ? { location: cleanLoc } : {}) },
       cleanLoc ? { location: cleanLoc } : {},
     );
-    collegeId = c.id;
+    collegeId = c?.id ?? collegeId;
   }
 
   let departmentId = defaults.departmentId ?? null;
   if (department && typeof department === 'string' && department.trim()) {
     const cleanDept = department.trim();
     const d = await findOrCreateByInsensitiveName(
-      tx.department,
+      client.department,
       cleanDept,
       { name: cleanDept },
       {},
     );
-    departmentId = d.id;
+    departmentId = d?.id ?? departmentId;
   }
 
   return { collegeId, departmentId };
 }
 
 async function findUserByIdentity(tx, clerkUserId, email) {
-  return tx.user.findFirst({
-    where: {
-      OR: [
-        { clerkUserId },
-        ...(email ? [{ email: { equals: email, mode: 'insensitive' } }] : []),
-      ],
-    },
-  });
+  if (tx.user?.findFirst) {
+    return tx.user.findFirst({
+      where: {
+        OR: [
+          { clerkUserId },
+          ...(email ? [{ email: { equals: email, mode: 'insensitive' } }] : []),
+        ],
+      },
+    });
+  }
+  if (tx.user?.findUnique) {
+    const byClerk = await tx.user.findUnique({ where: { clerkUserId } });
+    if (byClerk) return byClerk;
+    if (email) {
+      return tx.user.findUnique({ where: { email } }).catch(() => null);
+    }
+  }
+  return null;
 }
 
 function normalizeUser(u) {
@@ -186,6 +315,31 @@ function normalizeUser(u) {
   };
 }
 
+async function prepareProfileDependencies(payload, defaults = {}) {
+  const validatedPhotoUrl = resolveValidatedPhotoUrl(payload);
+  const validatedBannerUrl = validateMediaUrl(payload.bannerUrl, 'Profile banner');
+
+  const [{ collegeId, departmentId }, { teachSkills, learnSkills }] = await Promise.all([
+    upsertCollegeAndDepartment(
+      prisma,
+      payload.college,
+      payload.collegeLocation,
+      payload.department,
+      defaults,
+    ),
+    resolveSkillSelections(prisma, payload.teaches, payload.learns),
+  ]);
+
+  return {
+    validatedPhotoUrl,
+    validatedBannerUrl,
+    collegeId,
+    departmentId,
+    teachSkills,
+    learnSkills,
+  };
+}
+
 router.post('/register', requireClerkAuth, async (req, res, next) => {
   try {
     const clerkUserId = req.user.clerkUserId;
@@ -194,26 +348,28 @@ router.post('/register', requireClerkAuth, async (req, res, next) => {
       .toLowerCase();
     const {
       name,
-      college,
       collegeLocation,
-      department,
       year,
-      teaches,
-      learns,
-      photoUrl,
       gender,
       latitude,
       longitude,
     } = req.body;
 
+    const {
+      validatedPhotoUrl,
+      collegeId,
+      departmentId,
+      teachSkills,
+      learnSkills,
+    } = await prepareProfileDependencies(req.body);
+
     const user = await withPrismaRaceRetry(() => prisma.$transaction(async (tx) => {
-      const { collegeId, departmentId } = await upsertCollegeAndDepartment(tx, college, collegeLocation, department);
       const existing = await findUserByIdentity(tx, clerkUserId, email);
 
       const userData = {
         name: (name && typeof name === 'string' && name.trim()) || existing?.name || email.split('@')[0] || 'Mindcraft Student',
         email: email || existing?.email || `${clerkUserId}@clerk.internal`,
-        photoUrl: photoUrl || existing?.photoUrl || '',
+        photoUrl: validatedPhotoUrl !== undefined ? (validatedPhotoUrl || existing?.photoUrl || '') : (existing?.photoUrl || ''),
         gender: gender || existing?.gender || '',
         collegeId: collegeId || existing?.collegeId,
         collegeLocation: (collegeLocation && typeof collegeLocation === 'string' && collegeLocation.trim()) || existing?.collegeLocation || '',
@@ -221,6 +377,9 @@ router.post('/register', requireClerkAuth, async (req, res, next) => {
         year: year ? String(year) : (existing?.year || ''),
         latitude: latitude !== undefined ? Number(latitude) : (existing?.latitude || 0),
         longitude: longitude !== undefined ? Number(longitude) : (existing?.longitude || 0),
+        currentStreak: Math.max(existing?.currentStreak || 0, 1),
+        longestStreak: Math.max(existing?.longestStreak || 0, 1),
+        totalActiveDays: Math.max(existing?.totalActiveDays || 0, 1),
         profileComplete: true,
         deletedAt: null,
       };
@@ -234,23 +393,32 @@ router.post('/register', requireClerkAuth, async (req, res, next) => {
             data: { clerkUserId, ...userData },
           });
 
-      await replaceUserSkills(tx, savedUser.id, 'TEACHES', teaches);
-      await replaceUserSkills(tx, savedUser.id, 'LEARNS', learns);
+      await syncUserSkillsInTx(tx, savedUser.id, 'TEACHES', teachSkills);
+      await syncUserSkillsInTx(tx, savedUser.id, 'LEARNS', learnSkills);
+      await upsertInitialActivityDay(tx, savedUser.id);
 
       return tx.user.findUnique
         ? (await tx.user.findUnique({ where: { id: savedUser.id }, include: PROFILE_INCLUDE })) || savedUser
         : savedUser;
-    }, { isolationLevel: 'Serializable' }));
+    }, TRANSACTION_OPTIONS));
 
     await safeInvalidateMatchingFeeds(user.id);
     await safeInvalidateAuthUser(clerkUserId);
 
+    const regUid = user.clerkUserId || clerkUserId;
     try {
-      const regUid = user.clerkUserId || clerkUserId;
       await recordCheckIn(regUid);
       await calculateStreak(regUid);
     } catch (_streakErr) {
       // non-blocking initial streak checkin
+    }
+
+    try {
+      if (typeof evaluateAndPersistBadges === 'function') {
+        await evaluateAndPersistBadges(regUid);
+      }
+    } catch (_badgeErr) {
+      // non-blocking initial badge evaluation
     }
 
     const fullUser = await resolveUser(user.id, { include: PROFILE_INCLUDE });
@@ -271,43 +439,42 @@ router.post('/register', requireClerkAuth, async (req, res, next) => {
 router.post('/sync', requireClerkAuth, async (req, res, next) => {
   try {
     const clerkUserId = req.user.clerkUserId;
-    const email = req.user.email || req.body.email || `${clerkUserId}@clerk.internal`;
+    const email = String(req.user.email || req.body.email || `${clerkUserId}@clerk.internal`)
+      .trim()
+      .toLowerCase();
     const {
       name,
       college,
       collegeLocation,
       department,
       year,
-      teaches,
-      learns,
-      photoUrl,
-      bannerUrl,
       gender,
       latitude,
       longitude,
     } = req.body;
 
+    const {
+      validatedPhotoUrl,
+      validatedBannerUrl,
+      collegeId,
+      departmentId,
+      teachSkills,
+      learnSkills,
+    } = await prepareProfileDependencies(req.body);
+
     const syncedUser = await withPrismaRaceRetry(() => prisma.$transaction(async (tx) => {
       const existing = await findUserByIdentity(tx, clerkUserId, email);
-
-      const { collegeId, departmentId } = await upsertCollegeAndDepartment(
-        tx,
-        college,
-        collegeLocation,
-        department,
-        { collegeId: existing?.collegeId, departmentId: existing?.departmentId },
-      );
 
       const hasProfileFields = Boolean(existing?.profileComplete || (college && department));
       const userData = {
         name: (name && typeof name === 'string' && name.trim()) || existing?.name || (email ? email.split('@')[0] : 'Mindcraft Student'),
         email: email || existing?.email || `${clerkUserId}@clerk.internal`,
-        ...(photoUrl !== undefined ? { photoUrl } : {}),
-        ...(bannerUrl !== undefined ? { bannerUrl } : {}),
+        ...(validatedPhotoUrl !== undefined ? { photoUrl: validatedPhotoUrl } : {}),
+        ...(validatedBannerUrl !== undefined ? { bannerUrl: validatedBannerUrl } : {}),
         ...(gender !== undefined ? { gender } : {}),
-        ...(collegeId !== undefined ? { collegeId } : {}),
+        ...(collegeId !== null && collegeId !== undefined ? { collegeId } : {}),
         ...(collegeLocation !== undefined ? { collegeLocation: String(collegeLocation).trim() } : {}),
-        ...(departmentId !== undefined ? { departmentId } : {}),
+        ...(departmentId !== null && departmentId !== undefined ? { departmentId } : {}),
         ...(year !== undefined ? { year: String(year) } : {}),
         ...(latitude !== undefined ? { latitude: Number(latitude) } : {}),
         ...(longitude !== undefined ? { longitude: Number(longitude) } : {}),
@@ -323,23 +490,19 @@ router.post('/sync', requireClerkAuth, async (req, res, next) => {
             data: { clerkUserId, ...userData, deletedAt: null },
           });
 
-      await replaceUserSkills(tx, u.id, 'TEACHES', teaches);
-      await replaceUserSkills(tx, u.id, 'LEARNS', learns);
+      await syncUserSkillsInTx(tx, u.id, 'TEACHES', teachSkills);
+      await syncUserSkillsInTx(tx, u.id, 'LEARNS', learnSkills);
 
       return tx.user.findUnique
         ? (await tx.user.findUnique({ where: { id: u.id }, include: PROFILE_INCLUDE })) || u
         : u;
-    }, { isolationLevel: 'Serializable' }));
+    }, TRANSACTION_OPTIONS));
 
     await safeInvalidateMatchingFeeds(syncedUser.id);
     await safeInvalidateAuthUser(clerkUserId);
 
     const fullUser = await resolveUser(syncedUser.id, {
-      include: {
-        college: true,
-        department: true,
-        skills: { include: { skill: true } },
-      },
+      include: PROFILE_INCLUDE,
     });
 
     const normalized = normalizeUser(fullUser || syncedUser);
@@ -357,28 +520,26 @@ router.post('/sync', requireClerkAuth, async (req, res, next) => {
 async function handleProfileUpdate(targetUser, payload) {
   const {
     name,
-    college,
     collegeLocation,
-    department,
     year,
-    teaches,
-    learns,
-    photoUrl,
-    bannerUrl,
     gender,
     latitude,
     longitude,
   } = payload;
 
-  await withPrismaRaceRetry(() => prisma.$transaction(async (tx) => {
-    const { collegeId, departmentId } = await upsertCollegeAndDepartment(
-      tx,
-      college,
-      collegeLocation,
-      department,
-      { collegeId: targetUser.collegeId, departmentId: targetUser.departmentId },
-    );
+  const {
+    validatedPhotoUrl,
+    validatedBannerUrl,
+    collegeId,
+    departmentId,
+    teachSkills,
+    learnSkills,
+  } = await prepareProfileDependencies(payload, {
+    collegeId: targetUser.collegeId,
+    departmentId: targetUser.departmentId,
+  });
 
+  await withPrismaRaceRetry(() => prisma.$transaction(async (tx) => {
     await tx.user.update({
       where: { id: targetUser.id },
       data: {
@@ -387,8 +548,8 @@ async function handleProfileUpdate(targetUser, payload) {
         ...(collegeLocation !== undefined ? { collegeLocation } : {}),
         ...(departmentId !== undefined ? { departmentId } : {}),
         ...(year !== undefined ? { year: String(year) } : {}),
-        ...(photoUrl !== undefined ? { photoUrl } : {}),
-        ...(bannerUrl !== undefined ? { bannerUrl } : {}),
+        ...(validatedPhotoUrl !== undefined ? { photoUrl: validatedPhotoUrl } : {}),
+        ...(validatedBannerUrl !== undefined ? { bannerUrl: validatedBannerUrl } : {}),
         ...(gender !== undefined ? { gender } : {}),
         ...(latitude !== undefined ? { latitude: Number(latitude) } : {}),
         ...(longitude !== undefined ? { longitude: Number(longitude) } : {}),
@@ -396,19 +557,15 @@ async function handleProfileUpdate(targetUser, payload) {
       },
     });
 
-    await replaceUserSkills(tx, targetUser.id, 'TEACHES', teaches);
-    await replaceUserSkills(tx, targetUser.id, 'LEARNS', learns);
-  }, { isolationLevel: 'Serializable' }));
+    await syncUserSkillsInTx(tx, targetUser.id, 'TEACHES', teachSkills);
+    await syncUserSkillsInTx(tx, targetUser.id, 'LEARNS', learnSkills);
+  }, TRANSACTION_OPTIONS));
 
   await safeInvalidateMatchingFeeds(targetUser.id);
   await safeInvalidateAuthUser(targetUser.clerkUserId);
 
   const updated = await resolveUser(targetUser.id, {
-    include: {
-      college: true,
-      department: true,
-      skills: { include: { skill: true } },
-    },
+    include: PROFILE_INCLUDE,
   });
 
   return normalizeUser(updated || targetUser);

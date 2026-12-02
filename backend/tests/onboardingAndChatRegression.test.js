@@ -128,12 +128,12 @@ describe('Onboarding and Chat Regression Tests', () => {
   describe('POST /api/user/register', () => {
     it('successfully registers and completes profile with custom college, department, and skills', async () => {
       mockPrisma.user.findUnique.mockResolvedValue(newDbUser);
-      mockTx.college.upsert.mockResolvedValue({
+      mockPrisma.college.upsert.mockResolvedValue({
         id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
         name: 'Mirai School of Technology',
         location: 'Bengaluru, India',
       });
-      mockTx.department.upsert.mockResolvedValue({
+      mockPrisma.department.upsert.mockResolvedValue({
         id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
         name: 'CSE (AI/ML)',
       });
@@ -152,7 +152,7 @@ describe('Onboarding and Chat Regression Tests', () => {
       };
 
       mockTx.user.update.mockResolvedValue(registeredUserRecord);
-      mockTx.skill.upsert
+      mockPrisma.skill.upsert
         .mockResolvedValueOnce({ id: 's1', name: 'Web Dev' })
         .mockResolvedValueOnce({ id: 's2', name: 'DSA' })
         .mockResolvedValueOnce({ id: 's3', name: 'System Design' });
@@ -187,12 +187,12 @@ describe('Onboarding and Chat Regression Tests', () => {
       expect(res.body.data.department).toBe('CSE (AI/ML)');
       expect(res.body.data.teaches).toEqual(['Web Dev', 'DSA']);
       expect(res.body.data.learns).toEqual(['System Design']);
-      expect(mockTx.college.upsert).toHaveBeenCalledWith(
+      expect(mockPrisma.college.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { name: 'Mirai School of Technology' },
         }),
       );
-      expect(mockTx.department.upsert).toHaveBeenCalledWith(
+      expect(mockPrisma.department.upsert).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { name: 'CSE (AI/ML)' },
         }),
@@ -208,8 +208,8 @@ describe('Onboarding and Chat Regression Tests', () => {
         profileComplete: false,
       });
 
-      mockTx.college.upsert.mockResolvedValue({ id: 'c1', name: 'MIT' });
-      mockTx.department.upsert.mockResolvedValue({ id: 'd1', name: 'CS' });
+      mockPrisma.college.upsert.mockResolvedValue({ id: 'c1', name: 'MIT' });
+      mockPrisma.department.upsert.mockResolvedValue({ id: 'd1', name: 'CS' });
       mockTx.user.findFirst.mockResolvedValue(newDbUser);
       mockTx.user.update.mockResolvedValue({
         ...newDbUser,

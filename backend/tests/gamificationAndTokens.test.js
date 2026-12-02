@@ -241,8 +241,8 @@ describe('Token Economy & Gamification Security', () => {
         clerkUserId: 'clerk-user-1',
       });
 
-      // 105 consecutive days of activity
-      const baseDate = new Date('2026-11-25T12:00:00Z');
+      // 105 consecutive days of activity ending today
+      const baseDate = new Date();
       const mockRows = [];
       for (let i = 104; i >= 0; i--) {
         const d = new Date(baseDate.getTime() - i * 86400000);
@@ -326,10 +326,11 @@ describe('Token Economy & Gamification Security', () => {
       expect(res.body.success).toBe(false);
     });
 
-    it('GET /api/badges/:uid is pure read-only and does not mutate database', async () => {
+    it('GET /api/badges/:uid is pure read-only, guarantees earnedCount === earnedBadges.length, and merges live + persisted badges', async () => {
       prisma.user.findFirst.mockResolvedValue({
         id: '00000000-0000-0000-0000-000000000001',
         clerkUserId: 'clerk-user-1',
+        profileComplete: true,
         currentStreak: 5,
         longestStreak: 10,
         mindTokens: 100,
@@ -350,11 +351,92 @@ describe('Token Economy & Gamification Security', () => {
       const res = await request(app).get('/api/badges/clerk-user-1');
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
-      expect(res.body.data.badgeHistory).toHaveLength(1);
+      expect(Array.isArray(res.body.data.earnedBadges)).toBe(true);
+      expect(res.body.data.earnedCount).toBe(res.body.data.earnedBadges.length);
+      expect(res.body.data.totalEarned).toBe(res.body.data.earnedBadges.length);
+      expect(res.body.data.badgeHistory).toHaveLength(res.body.data.earnedBadges.length);
+      expect(res.body.data.earnedCount).toBeGreaterThanOrEqual(5);
+
+      const earnedIds = res.body.data.earnedBadges.map((b) => b.id);
+      expect(earnedIds).toEqual(expect.arrayContaining(['first_step', 'streak_champion', 'spark_starter', '7_day_streak', 'wealthy_mind']));
+
+      for (const badge of res.body.data.earnedBadges) {
+        expect(badge).toMatchObject({
+          id: expect.any(String),
+          slug: expect.any(String),
+          name: expect.any(String),
+          description: expect.any(String),
+          icon: expect.any(String),
+          tier: expect.any(String),
+          level: expect.any(Number),
+          tokenReward: expect.any(Number),
+          unlocked: true,
+        });
+      }
+
       // Ensure no mutations occurred: no token awards, no userBadge upserts
       expect(prisma.userBadge.upsert).not.toHaveBeenCalled();
       expect(prisma.badge.upsert).not.toHaveBeenCalled();
+      expect(prisma._mockTx.tokenTransaction.create).not.toHaveBeenCalled();
       expect(prisma._mockTx.user.update).not.toHaveBeenCalled();
+    });
+
+    it('POST /api/streak/checkin unlocks initial badges, persists them, and GET /api/badges/:uid exposes full metadata', async () => {
+      const persistedUserBadges = [];
+      const userRecord = {
+        id: '00000000-0000-0000-0000-000000000001',
+        clerkUserId: 'clerk-user-1',
+        profileComplete: true,
+        currentStreak: 1,
+        longestStreak: 1,
+        mindTokens: 5,
+        averageRating: 0,
+      };
+      const todayStr = streakService.toDateString(new Date());
+
+      prisma.user.findFirst.mockResolvedValue(userRecord);
+      prisma.activityDay.findUnique.mockResolvedValue(null);
+      prisma.activityDay.upsert.mockResolvedValue({});
+      prisma.activityDay.findMany.mockResolvedValue([
+        { activityDate: new Date(`${todayStr}T00:00:00Z`), activityTypes: ['app_open'] },
+      ]);
+      prisma.user.update.mockResolvedValue(userRecord);
+      prisma.tokenTransaction.findFirst.mockResolvedValue(null);
+      prisma._mockTx.tokenTransaction.create.mockResolvedValue({ id: 'tx-checkin-1' });
+      prisma._mockTx.user.update.mockResolvedValue({ mindTokens: 15 });
+      prisma._mockTx.activityDay.findUnique.mockResolvedValue(null);
+      prisma._mockTx.activityDay.upsert.mockResolvedValue({});
+      prisma.tutoringSession.findMany.mockResolvedValue([]);
+      prisma.doubtAnswer.count.mockResolvedValue(0);
+      prisma.badge.upsert.mockImplementation(async ({ create }) => create);
+      prisma.userBadge.findMany.mockImplementation(async () => persistedUserBadges);
+      prisma.userBadge.upsert.mockImplementation(async ({ where, create }) => {
+        const key = where.userId_badgeId_auditWeek;
+        const existingIdx = persistedUserBadges.findIndex(
+          (b) => b.badgeId === key.badgeId && b.auditWeek === key.auditWeek,
+        );
+        const row = {
+          ...create,
+          awardedAt: new Date(),
+          badge: { name: create.badgeId, level: create.metadata?.level || 1 },
+        };
+        if (existingIdx >= 0) persistedUserBadges[existingIdx] = row;
+        else persistedUserBadges.push(row);
+        return row;
+      });
+
+      const checkinRes = await request(app).post('/api/streak/checkin');
+      expect(checkinRes.status).toBe(200);
+      expect(checkinRes.body.success).toBe(true);
+      expect(prisma.userBadge.upsert).toHaveBeenCalled();
+
+      const badgesRes = await request(app).get('/api/badges/clerk-user-1');
+      expect(badgesRes.status).toBe(200);
+      expect(badgesRes.body.data.earnedCount).toBe(badgesRes.body.data.earnedBadges.length);
+      expect(badgesRes.body.data.earnedCount).toBeGreaterThanOrEqual(2);
+      expect(badgesRes.body.data.earnedBadges.map((b) => b.id)).toEqual(
+        expect.arrayContaining(['first_step', 'streak_champion']),
+      );
     });
 
     it('POST /api/streak/check-in is idempotent and does not re-mint tokens if already checked in', async () => {

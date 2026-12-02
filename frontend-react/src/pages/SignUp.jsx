@@ -20,7 +20,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { userService } from '../services/userService';
-import { queryClient } from '../config/queryClient';
+import { queryClient, invalidateBadgeRelatedQueries } from '../config/queryClient';
 import { queryKeys } from '../hooks/queryKeys';
 import { useAppContext } from '../context/AppContext';
 import { clerkAppearance } from '../config/clerkAppearance';
@@ -337,6 +337,7 @@ const SignUp = () => {
       if (currentUser?.uid) {
         queryClient.invalidateQueries({ queryKey: queryKeys.fullProfile(currentUser.uid) });
       }
+      invalidateBadgeRelatedQueries();
       navigate('/', { replace: true });
     } catch (err) {
       console.error('Profile registration error:', err);

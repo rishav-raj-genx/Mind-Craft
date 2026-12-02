@@ -16,7 +16,7 @@ const {
   getLeaderboard,
 } = require('../services/tokenEconomy');
 const { calculateStreak, recordCheckIn } = require('../services/streakService');
-const { calculateBadges } = require('../services/badgeCalculator');
+const { calculateBadges, evaluateAndPersistBadges } = require('../services/badgeCalculator');
 const { getPagination } = require('../utils/pagination');
 const { TOKENS_DAILY_LOGIN } = require('../utils/constants');
 const { broadcastToGlobal } = require('../services/chatService');
@@ -227,6 +227,12 @@ const handleCheckIn = async (req, res, next) => {
       }
     }
 
+    try {
+      await evaluateAndPersistBadges(uid);
+    } catch (_badgeErr) {
+      // non-blocking badge evaluation on check-in
+    }
+
     res.json({
       success: true,
       data: {
@@ -303,36 +309,29 @@ router.get('/badges/:uid', requireAuth, async (req, res, next) => {
       return res.status(403).json({ success: false, error: "Cannot fetch another user's badges" });
     }
 
-    const [earnedBadges, result] = await Promise.all([
-      user?.id ? prisma.userBadge.findMany({
-        where: { userId: user.id },
-        select: {
-          badgeId: true,
-          auditWeek: true,
-          awardedAt: true,
-          metadata: true,
-          badge: { select: { name: true, level: true } },
-        },
-        orderBy: { awardedAt: 'desc' },
-      }).catch(() => []) : Promise.resolve([]),
-      calculateBadges(user.clerkUserId, { persist: false }).catch(() => ({
-        badges: [],
-        totalEarned: 0,
-        totalSessions: 0,
-        sessionHistory: [],
-        badgeHistory: [],
-      })),
-    ]);
-    result.badgeHistory = (earnedBadges || []).map((ub) => ({
-      id: `${ub.badgeId}_${ub.auditWeek}`,
-      badgeId: ub.badgeId,
-      badgeName: ub.badge?.name || ub.badgeId,
-      level: ub.badge?.level || 1,
-      earnedAt: ub.awardedAt ? ub.awardedAt.toISOString() : new Date().toISOString(),
-      metadata: ub.metadata,
+    const result = await calculateBadges(user.clerkUserId || user.id, { persist: false }).catch(() => ({
+      badges: [],
+      earnedBadges: [],
+      earnedCount: 0,
+      totalEarned: 0,
+      totalSessions: 0,
+      sessionHistory: [],
+      badgeHistory: [],
     }));
 
-    res.json({ success: true, data: result });
+    const earnedBadges = Array.isArray(result.earnedBadges) ? result.earnedBadges : [];
+    const earnedCount = earnedBadges.length;
+
+    res.json({
+      success: true,
+      data: {
+        ...result,
+        earnedBadges,
+        earnedCount,
+        totalEarned: earnedCount,
+        badgeHistory: earnedBadges,
+      },
+    });
   } catch (err) {
     next(err);
   }

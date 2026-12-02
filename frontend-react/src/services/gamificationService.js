@@ -26,7 +26,20 @@ export const gamificationService = {
    */
   getBadges: async (uid) => {
     const response = await api.get(`/badges/${uid}`);
-    return response.data;
+    const payload = response.data;
+    const data = payload?.data || payload;
+    if (data && typeof data === 'object' && Array.isArray(data.earnedBadges)) {
+      const earnedCount = data.earnedCount ?? data.earnedBadges.length;
+      return {
+        ...payload,
+        data: {
+          ...data,
+          earnedCount,
+          totalEarned: earnedCount,
+        },
+      };
+    }
+    return payload;
   },
 
   getLeaderboard: async () => {

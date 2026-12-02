@@ -33,7 +33,8 @@ const Home = () => {
   const { data: trendingResponse } = useTrendingDoubts();
   const profile = profileResponse?.data || profileResponse || userProfile || {};
   const streak = streakResponse?.data || streakResponse || { currentStreak: 0 };
-  const badgeCount = badgesResponse?.data?.totalEarned || badgesResponse?.totalEarned || 0;
+  const badgeData = badgesResponse?.data || badgesResponse || {};
+  const badgeCount = badgeData.earnedCount ?? (Array.isArray(badgeData.earnedBadges) ? badgeData.earnedBadges.length : (badgeData.totalEarned || 0));
   const topMates = (matchesResponse?.data || matchesResponse?.matches || []).slice(0, 3).map(item => ({
     ...(item.tutor || item.user || item),
     sharedSkills: item.sharedSkills || [],

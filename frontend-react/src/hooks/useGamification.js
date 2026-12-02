@@ -13,6 +13,7 @@ export const useBadges = (uid, options = {}) => useQuery({
   queryKey: queryKeys.badges(uid),
   queryFn: () => gamificationService.getBadges(uid),
   enabled: Boolean(uid) && (options.enabled ?? true),
+  staleTime: options.staleTime ?? 60_000,
   ...options,
 });
 
@@ -37,6 +38,7 @@ export const useCheckIn = () => {
       queryClient.invalidateQueries({ queryKey: ['streak'] });
       queryClient.invalidateQueries({ queryKey: ['badges'] });
       queryClient.invalidateQueries({ queryKey: ['tokens'] });
+      queryClient.invalidateQueries({ queryKey: ['profile'] });
     },
   });
 };

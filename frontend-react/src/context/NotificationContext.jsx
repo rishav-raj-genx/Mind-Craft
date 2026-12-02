@@ -519,6 +519,24 @@ export const NotificationProvider = ({ children }) => {
 
     socket.on('error', handleSocketError);
 
+    socket.on('badge:unlocked', (payload) => {
+      if (!isMounted || !payload) return;
+      queryClient.invalidateQueries({ queryKey: ['badges'] });
+      queryClient.invalidateQueries({ queryKey: ['tokens'] });
+      queryClient.invalidateQueries({ queryKey: ['profile'] });
+
+      pushNotification({
+        id: `badge-${payload.badgeId || payload.slug || Date.now()}-lv${payload.level || 1}`,
+        category: CATEGORIES.GAMIFICATION,
+        type: 'BADGE_UNLOCKED',
+        title: `Badge Unlocked: ${payload.name || 'Achievement'} ${payload.emoji || '🏆'}`,
+        message: `Level ${payload.level || 1} unlocked (+${payload.tokenReward || 15} Tokens)!`,
+        timestamp: Date.now(),
+        read: false,
+        route: '/badges',
+      });
+    });
+
     socket.on('doubt:hint_ready', (payload) => {
       if (!payload?.doubtId) return;
       queryClient.setQueriesData({ queryKey: ['doubts'] }, (old) => {

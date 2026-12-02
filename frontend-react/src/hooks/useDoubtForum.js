@@ -27,6 +27,8 @@ export const useCreateDoubt = () => {
     mutationFn: doubtService.createDoubt,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['doubts'] });
+      queryClient.invalidateQueries({ queryKey: ['badges'] });
+      queryClient.invalidateQueries({ queryKey: ['tokens'] });
     },
   });
 };
@@ -35,7 +37,11 @@ export const useAddAnswer = () => {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ doubtId, content }) => doubtService.addAnswer(doubtId, content),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['doubts'] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['doubts'] });
+      queryClient.invalidateQueries({ queryKey: ['badges'] });
+      queryClient.invalidateQueries({ queryKey: ['tokens'] });
+    },
   });
 };
 
@@ -83,7 +89,10 @@ export const useResolveDoubt = () => {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (doubtId) => doubtService.resolveDoubt(doubtId),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['doubts'] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['doubts'] });
+      queryClient.invalidateQueries({ queryKey: ['badges'] });
+    },
   });
 };
 
@@ -91,6 +100,10 @@ export const useAcceptAnswer = () => {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: ({ doubtId, answerId }) => doubtService.acceptAnswer(doubtId, answerId),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['doubts'] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['doubts'] });
+      queryClient.invalidateQueries({ queryKey: ['badges'] });
+      queryClient.invalidateQueries({ queryKey: ['tokens'] });
+    },
   });
 };

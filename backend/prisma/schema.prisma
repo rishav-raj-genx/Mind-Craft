@@ -69,8 +69,8 @@ model User {
   clerkUserId        String    @unique
   email              String    @unique
   name               String
-  photoUrl           String?
-  bannerUrl          String?
+  photoUrl           String?   @db.Text
+  bannerUrl          String?   @db.Text
   gender             String?
   collegeId          String?   @db.Uuid
   collegeLocation    String?

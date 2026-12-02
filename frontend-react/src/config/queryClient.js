@@ -24,6 +24,13 @@ export const queryClient = new QueryClient({
   },
 });
 
+export function invalidateBadgeRelatedQueries() {
+  queryClient.invalidateQueries({ queryKey: ['badges'] });
+  queryClient.invalidateQueries({ queryKey: ['streak'] });
+  queryClient.invalidateQueries({ queryKey: ['tokens'] });
+  queryClient.invalidateQueries({ queryKey: ['profile'] });
+}
+
 export function seedUserProfileCache(user) {
   if (!user || typeof user !== 'object') return;
 

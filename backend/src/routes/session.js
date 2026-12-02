@@ -5,6 +5,7 @@ const { requireAuth } = require('../middleware/auth');
 const { formatValidationErrors } = require('../middleware/errorHandler');
 const { completeSession, cancelSession } = require('../services/sessionRouter');
 const { awardSessionComplete } = require('../services/tokenEconomy');
+const { evaluateAndPersistBadges } = require('../services/badgeCalculator');
 const { getSessionMeetLink, generateCalendarDeepLink, generateIcsCalendar, getAuthUrl } = require('../services/calendarExport');
 const { prisma } = require('../config/prisma');
 const { resolveUser } = require('../utils/userResolver');
@@ -551,6 +552,12 @@ const handleCompleteSession = async (req, res, next) => {
       try {
         await awardSessionComplete(session.teacher.clerkUserId, session.learner.clerkUserId, targetSessionId);
       } catch (_e) { }
+      try {
+        await Promise.all([
+          evaluateAndPersistBadges(session.teacher?.clerkUserId || session.teacherId).catch(() => {}),
+          evaluateAndPersistBadges(session.learner?.clerkUserId || session.learnerId).catch(() => {}),
+        ]);
+      } catch (_e) { }
     }
 
     res.json({ success: true, ...result });
@@ -654,6 +661,10 @@ const handleRateSession = async (req, res, next) => {
         data: { type: 'new_review', id: `review-${sessionId}`, route: '/profile', matchId: session.threadId || '' },
       });
     }
+
+    try {
+      await evaluateAndPersistBadges(targetUser?.clerkUserId || targetUserId);
+    } catch (_e) { }
 
     res.json({
       success: true,

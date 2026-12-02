@@ -10,7 +10,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { queryKeys } from '../hooks/queryKeys';
 import {
   Edit2, UserPlus, MessageSquare, BookOpen, GraduationCap,
-  Flame, Users, Star, Clock, Medal,
+  Flame, Users, Star, Clock, Medal, Trophy,
   X, Save, Loader2, ChevronRight, Trash2,
   Code, MapPin, Link2
 } from 'lucide-react';
@@ -556,11 +556,15 @@ const Profile = () => {
   const studyHours = Number(stats?.totalStudyHours) || 0;
 
   const badgesList = badgeData?.badges || [];
-  const earnedBadges = badgesList.filter(b => b.level > 0).map(b => ({
-    id: b.id,
-    icon: <div className="w-full h-full bg-white dark:bg-[#1C1C2E] border-2 border-purple-200 dark:border-[#DCFD8B]/30 rounded-full flex items-center justify-center text-2xl">{b.emoji}</div>,
-    name: b.name,
-    description: b.description,
+  const rawEarnedBadges = Array.isArray(badgeData?.earnedBadges)
+    ? badgeData.earnedBadges
+    : badgesList.filter((b) => b.unlocked || b.level > 0);
+  const badgeCount = badgeData?.earnedCount ?? rawEarnedBadges.length;
+  const earnedBadges = rawEarnedBadges.map((b) => ({
+    id: b.id || b.slug,
+    icon: <div className="w-full h-full bg-white dark:bg-[#1C1C2E] border-2 border-purple-200 dark:border-[#DCFD8B]/30 rounded-full flex items-center justify-center text-2xl">{b.icon || b.emoji || '🏆'}</div>,
+    name: b.name || b.badgeName,
+    description: b.description || '',
   }));
 
   const hasSocialLinks = !!(user?.linkedinUsername || user?.githubUsername || user?.leetcodeUsername || user?.codeforcesUsername || user?.codechefUsername);
@@ -700,14 +704,24 @@ const Profile = () => {
               </div>
             </div>
 
-            {/* Tokens Counter */}
-            <button
-              onClick={() => setShowTokenModal(true)}
-              className="shrink-0 flex items-center bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-400 px-3 py-1.5 rounded-full font-bold gap-1.5 shadow-sm border border-yellow-200 dark:border-yellow-900/50 hover:bg-yellow-200 dark:hover:bg-yellow-800/40 transition-colors active:scale-95 cursor-pointer"
-            >
-              <span className="text-lg leading-none">🪙</span>
-              <span>{user.mind_tokens || 0}</span>
-            </button>
+            {/* Tokens & Badges Pills */}
+            <div className="shrink-0 flex flex-col items-end gap-1.5">
+              <button
+                onClick={() => setShowTokenModal(true)}
+                className="flex items-center bg-yellow-100 dark:bg-yellow-900/30 text-yellow-700 dark:text-yellow-400 px-3 py-1.5 rounded-full font-bold gap-1.5 shadow-sm border border-yellow-200 dark:border-yellow-900/50 hover:bg-yellow-200 dark:hover:bg-yellow-800/40 transition-colors active:scale-95 cursor-pointer"
+              >
+                <span className="text-lg leading-none">🪙</span>
+                <span>{user.mind_tokens || 0}</span>
+              </button>
+              <button
+                onClick={() => navigate('/badges')}
+                aria-label="View badges and achievements"
+                className="flex items-center bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 px-3 py-1 rounded-full text-xs font-bold gap-1.5 shadow-sm border border-purple-200 dark:border-purple-700/50 hover:bg-purple-100 dark:hover:bg-purple-800/40 transition-colors active:scale-95 cursor-pointer"
+              >
+                <Trophy size={13} className="text-purple-600 dark:text-purple-300" />
+                <span>{badgeCount} Badges</span>
+              </button>
+            </div>
           </div>
 
           {/* Action Buttons */}

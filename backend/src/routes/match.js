@@ -9,6 +9,7 @@ const { prisma } = require('../config/prisma');
 const { resolveUser } = require('../utils/userResolver');
 const { getPagination } = require('../utils/pagination');
 const { broadcastToGlobal } = require('../services/chatService');
+const { evaluateAndPersistBadges } = require('../services/badgeCalculator');
 
 async function handleGetMatchRequests(req, res, next) {
   try {
@@ -383,6 +384,13 @@ router.post('/accept', requireAuth, [body('requestId').trim().notEmpty()], async
       },
       timestamp: Date.now(),
     });
+
+    try {
+      await Promise.all([
+        evaluateAndPersistBadges(request.requester?.clerkUserId || request.requesterId).catch(() => {}),
+        evaluateAndPersistBadges(request.recipient?.clerkUserId || request.recipientId).catch(() => {}),
+      ]);
+    } catch (_e) {}
 
     res.json({ success: true, data: { matchId: thread.id } });
   } catch (err) {

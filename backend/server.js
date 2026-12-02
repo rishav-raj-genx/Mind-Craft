@@ -142,8 +142,8 @@ app.use(globalLimiter);
 // Clerk signs webhook requests against the unparsed payload (mounted before express.json)
 app.use('/api/webhooks/clerk', clerkWebhookRoutes);
 app.use('/api/clerk-webhook', clerkWebhookRoutes);
-app.use(express.json({ limit: '1mb' }));
-app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+app.use(express.json({ limit: '3mb' }));
+app.use(express.urlencoded({ extended: true, limit: '3mb' }));
 
 // Rewrite any accidental /api/api double prefixes from legacy clients
 app.use((req, _res, next) => {

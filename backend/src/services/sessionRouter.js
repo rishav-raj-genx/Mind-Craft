@@ -1,5 +1,6 @@
 const { prisma } = require('../config/prisma');
 const { resolveUser } = require('../utils/userResolver');
+const { evaluateAndPersistBadges } = require('./badgeCalculator');
 
 async function completeSession(sessionId) {
   const { session, alreadyCompleted } = await prisma.$transaction(async (tx) => {
@@ -58,6 +59,11 @@ async function completeSession(sessionId) {
         peerName: session.learner?.name,
       });
     }
+
+    await Promise.all([
+      session.teacherId ? evaluateAndPersistBadges(session.teacher?.clerkUserId || session.teacherId).catch(() => {}) : Promise.resolve(),
+      session.learnerId ? evaluateAndPersistBadges(session.learner?.clerkUserId || session.learnerId).catch(() => {}) : Promise.resolve(),
+    ]);
   }
 
   return {
