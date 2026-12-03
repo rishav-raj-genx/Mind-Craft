@@ -214,7 +214,8 @@ describe('calendarExport service', () => {
     };
 
     const result = await exportSessionToCalendar(session, null, 'Bob');
-    expect(result.meetLink).toBe('https://meet.jit.si/MindCraft-session-cal-999');
+    expect(result.meetLink).toMatch(/^https:\/\/meet\.jit\.si\/MindCraft-[a-f0-9]{32}$/);
+    expect(result.meetLink).not.toContain('session-cal-999');
     expect(result.eventId).toBeNull();
   });
 });
@@ -501,7 +502,8 @@ describe('Session API Routes Endpoints', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
-    expect(res.body.data.meetLink).toBe('https://meet.jit.si/MindCraft-session-cal-1');
+    expect(res.body.data.meetLink).toMatch(/^https:\/\/meet\.jit\.si\/MindCraft-[a-f0-9]{32}$/);
+    expect(res.body.data.meetLink).not.toContain('session-cal-1');
 
     const url = new URL(res.body.data.htmlLink);
     expect(url.origin + url.pathname).toBe('https://calendar.google.com/calendar/render');
@@ -509,7 +511,7 @@ describe('Session API Routes Endpoints', () => {
     expect(url.searchParams.get('text')).toBe('MindCraft Session: Graph Algorithms');
     expect(url.searchParams.get('dates')).toBe('20261201T100000Z/20261201T110000Z');
     expect(url.searchParams.get('add')).toBe('turing@example.com');
-    expect(url.searchParams.get('location')).toBe('https://meet.jit.si/MindCraft-session-cal-1');
+    expect(url.searchParams.get('location')).toBe(res.body.data.meetLink);
   });
 
   it('Gate #7: exportSessionToCalendar falls back cleanly when Google OAuth credentials/tokens are missing or denied', async () => {
@@ -530,7 +532,8 @@ describe('Session API Routes Endpoints', () => {
       );
 
       expect(result.eventId).toBeNull();
-      expect(result.meetLink).toBe('https://meet.jit.si/MindCraft-session-fallback-1');
+      expect(result.meetLink).toMatch(/^https:\/\/meet\.jit\.si\/MindCraft-[a-f0-9]{32}$/);
+      expect(result.meetLink).not.toContain('session-fallback-1');
       expect(result.htmlLink).toContain('https://calendar.google.com/calendar/render?action=TEMPLATE');
       expect(result.htmlLink).toContain('ada%40example.com');
     } finally {

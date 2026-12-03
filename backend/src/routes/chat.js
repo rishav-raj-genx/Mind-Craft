@@ -11,6 +11,9 @@ const { emitToThread } = require('../config/socket');
 const { broadcastToGlobal } = require('../services/chatService');
 const { assertParticipant, persistMessage, markThreadRead } = require('../services/chatPersistenceService');
 
+const MAX_CHAT_MESSAGE_LENGTH = 4000;
+const MAX_CLIENT_MESSAGE_ID_LENGTH = 128;
+
 async function handleHistory(req, res, next) {
   try {
     const threadId = req.params.threadId || req.params.matchId;
@@ -75,13 +78,22 @@ async function handleHistory(req, res, next) {
 router.get('/history/:threadId', requireAuth, handleHistory);
 router.get('/:matchId/history', requireAuth, handleHistory);
 
-router.post('/:matchId/send', requireAuth, [body('text').trim().notEmpty()], async (req, res, next) => {
+router.post('/:matchId/send', requireAuth, [
+  body('text').trim().notEmpty().isLength({ max: MAX_CHAT_MESSAGE_LENGTH }).withMessage(`Message must be between 1 and ${MAX_CHAT_MESSAGE_LENGTH} characters`),
+], async (req, res, next) => {
   try {
     const errors = formatValidationErrors(req);
     if (errors) return res.status(400).json(errors);
 
     const { matchId } = req.params;
     const { text } = req.body;
+    const rawClientMsgId = req.body.clientMessageId;
+    const clientMessageId = (
+      typeof rawClientMsgId === 'string' &&
+      rawClientMsgId.trim().length > 0 &&
+      rawClientMsgId.trim().length <= MAX_CLIENT_MESSAGE_ID_LENGTH
+    ) ? rawClientMsgId.trim() : undefined;
+
     const user = await resolveUser(req.user?.clerkUserId || req.user?.id);
     if (!user) return res.status(404).json({ success: false, error: 'User not found' });
 
@@ -90,7 +102,7 @@ router.post('/:matchId/send', requireAuth, [body('text').trim().notEmpty()], asy
     const message = await persistMessage({
       threadId: matchId,
       senderId: user.id,
-      clientMessageId: req.body.clientMessageId || undefined,
+      clientMessageId,
       text,
       createdAt: new Date(),
     });
@@ -116,7 +128,7 @@ router.post('/:matchId/send', requireAuth, [body('text').trim().notEmpty()], asy
       include: { participants: { include: { user: true } } },
     });
 
-    const otherParticipants = (thread?.participants || []).filter((p) => p.userId !== user.id);
+    const otherParticipants = (thread?.participants || []).filter((p) => p.userId !== user.id && !p.leftAt);
     for (const p of otherParticipants) {
       broadcastToGlobal(p.user.clerkUserId, {
         type: 'global_new_message',
@@ -168,7 +180,9 @@ router.patch('/:matchId/read', requireAuth, async (req, res, next) => {
   }
 });
 
-router.patch('/:matchId/message/:messageId', requireAuth, [body('text').trim().notEmpty()], async (req, res, next) => {
+router.patch('/:matchId/message/:messageId', requireAuth, [
+  body('text').trim().notEmpty().isLength({ max: MAX_CHAT_MESSAGE_LENGTH }).withMessage(`Message must be between 1 and ${MAX_CHAT_MESSAGE_LENGTH} characters`),
+], async (req, res, next) => {
   try {
     const errors = formatValidationErrors(req);
     if (errors) return res.status(400).json(errors);
@@ -178,11 +192,13 @@ router.patch('/:matchId/message/:messageId', requireAuth, [body('text').trim().n
     const user = await resolveUser(req.user?.clerkUserId || req.user?.id);
     if (!user) return res.status(404).json({ success: false, error: 'User not found' });
 
+    await assertParticipant(matchId, user.id);
+
     const message = await prisma.chatMessage.findUnique({
       where: { id: messageId },
     });
 
-    if (!message || message.threadId !== matchId || message.senderId !== user.id) {
+    if (!message || message.threadId !== matchId || message.senderId !== user.id || message.deletedAt) {
       return res.status(403).json({ success: false, error: 'Unauthorized or not found' });
     }
 
@@ -197,6 +213,9 @@ router.patch('/:matchId/message/:messageId', requireAuth, [body('text').trim().n
 
     res.json({ success: true });
   } catch (err) {
+    if (err.statusCode === 403) {
+      return res.status(403).json({ success: false, error: err.message });
+    }
     next(err);
   }
 });
@@ -207,11 +226,13 @@ router.delete('/:matchId/message/:messageId', requireAuth, async (req, res, next
     const user = await resolveUser(req.user?.clerkUserId || req.user?.id);
     if (!user) return res.status(404).json({ success: false, error: 'User not found' });
 
+    await assertParticipant(matchId, user.id);
+
     const message = await prisma.chatMessage.findUnique({
       where: { id: messageId },
     });
 
-    if (!message || message.threadId !== matchId || message.senderId !== user.id) {
+    if (!message || message.threadId !== matchId || message.senderId !== user.id || message.deletedAt) {
       return res.status(403).json({ success: false, error: 'Unauthorized or not found' });
     }
 
@@ -226,6 +247,9 @@ router.delete('/:matchId/message/:messageId', requireAuth, async (req, res, next
 
     res.json({ success: true });
   } catch (err) {
+    if (err.statusCode === 403) {
+      return res.status(403).json({ success: false, error: err.message });
+    }
     next(err);
   }
 });
@@ -289,9 +313,8 @@ async function handleGetThreads(req, res, next) {
         partner: partnerUser ? {
           uid: partnerUser.clerkUserId,
           id: partnerUser.id,
-          name: partnerUser.name,
-          email: partnerUser.email,
-          photoUrl: partnerUser.photoUrl,
+          name: partnerUser.deletedAt ? 'Deleted User' : partnerUser.name,
+          photoUrl: partnerUser.deletedAt ? '' : partnerUser.photoUrl,
         } : { uid: '', id: '', name: 'Study Partner' },
         lastMessage: t.lastMessage || '',
         lastMessageTime,
@@ -332,7 +355,7 @@ router.get('/:matchId/detail', requireAuth, async (req, res, next) => {
       },
     });
 
-    if (!thread || !thread.participants.some((p) => p.userId === user.id)) {
+    if (!thread || !thread.participants.some((p) => p.userId === user.id && !p.leftAt)) {
       return res.status(404).json({ success: false, error: 'Thread not found' });
     }
 
@@ -346,9 +369,8 @@ router.get('/:matchId/detail', requireAuth, async (req, res, next) => {
         partner: partner ? {
           uid: partner.clerkUserId,
           id: partner.id,
-          name: partner.name,
-          email: partner.email,
-          photoUrl: partner.photoUrl,
+          name: partner.deletedAt ? 'Deleted User' : partner.name,
+          photoUrl: partner.deletedAt ? '' : partner.photoUrl,
         } : { uid: '', id: '', name: 'Study Partner' },
         lastMessage: thread.lastMessage || '',
         lastMessageTime,
@@ -372,6 +394,10 @@ router.post('/thread', requireAuth, async (req, res, next) => {
 
     if (!me || !partner) {
       return res.status(404).json({ success: false, error: 'Partner not found' });
+    }
+
+    if (me.id === partner.id) {
+      return res.status(400).json({ success: false, error: 'Cannot create a chat thread with yourself' });
     }
 
     let thread = await prisma.chatThread.findFirst({
@@ -401,9 +427,8 @@ router.post('/thread', requireAuth, async (req, res, next) => {
         partner: {
           uid: partner.clerkUserId,
           id: partner.id,
-          name: partner.name,
-          email: partner.email,
-          photoUrl: partner.photoUrl,
+          name: partner.deletedAt ? 'Deleted User' : partner.name,
+          photoUrl: partner.deletedAt ? '' : partner.photoUrl,
         },
       },
     });

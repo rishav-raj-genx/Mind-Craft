@@ -39,3 +39,4 @@ overrides:
   source-map-js: '>=1.2.2'
   uuid: '^11.1.1'
   vite: '>=8.2.4'
+  ws: '>=8.23.0'

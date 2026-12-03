@@ -5,6 +5,7 @@ import { sessionService } from '../services/sessionService';
 import { ArrowLeft, Calendar, Clock, MapPin, Video, User, CheckCircle, XCircle, CalendarPlus, ExternalLink, Star } from 'lucide-react';
 import { motion } from 'framer-motion';
 import RatingModal from '../components/RatingModal';
+import { getSafeHttpsUrl } from '../utils/urlSafety';
 
 const timeAgo = (ts) => {
   if (!ts) return '';
@@ -68,7 +69,8 @@ const AddToCalendarBtn = ({ session }) => {
 const SessionCard = ({ session: s, index, currentUserId, onRateClick, onReschedule }) => {
   const isTeacher = s.teacherUid === currentUserId;
   const statusKey = (s.status || 'upcoming').toLowerCase();
-  const meetLink = s.mode === 'Online' ? (s.meetLink || `https://meet.jit.si/MindCraft-${s.sessionId}`) : '';
+  const isAcceptedSession = statusKey === 'upcoming' || statusKey === 'accepted';
+  const meetLink = s.mode === 'Online' && isAcceptedSession && s.meetLink ? getSafeHttpsUrl(s.meetLink, '') : '';
 
   const statusColors = {
     pending: 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-700',
@@ -126,7 +128,7 @@ const SessionCard = ({ session: s, index, currentUserId, onRateClick, onReschedu
         {s.mode === 'Online' && meetLink && (
           <div className="flex items-center gap-1">
             <Video size={14} className="text-blue-500" />
-            <a href={meetLink} target="_blank" rel="noreferrer" className="text-blue-500 hover:underline">Join</a>
+            <a href={meetLink} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline">Join</a>
           </div>
         )}
         {s.mode === 'In-Person' && s.location && (

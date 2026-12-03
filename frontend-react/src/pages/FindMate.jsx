@@ -483,6 +483,30 @@ const FindMate = () => {
   const audioChunksRef = useRef([]);
   const streamRef = useRef(null);
   const recorderFormatRef = useRef({ mimeType: 'audio/webm', extension: 'webm' });
+  const isUnmountingRef = useRef(false);
+
+  const stopMediaTracks = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    isUnmountingRef.current = false;
+    return () => {
+      isUnmountingRef.current = true;
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // Ignore recorder stop errors during unmount
+        }
+      }
+      audioChunksRef.current = [];
+      stopMediaTracks();
+    };
+  }, []);
 
   const currentUid = currentUser?.uid || currentUser?.id;
   const trimmedDebounced = searchSource === 'text' ? debouncedSearch.trim() : '';
@@ -564,18 +588,19 @@ const FindMate = () => {
       };
       mediaRecorder.onstop = async () => {
         const { mimeType, extension } = recorderFormatRef.current;
-        const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
+        const chunks = audioChunksRef.current;
+        audioChunksRef.current = [];
+        stopMediaTracks();
+        if (isUnmountingRef.current) return;
+        const audioBlob = new Blob(chunks, { type: mimeType });
         await handleVoiceSearch(audioBlob, `voice-search.${extension}`);
-        stream.getTracks().forEach(track => track.stop());
-        streamRef.current = null;
       };
 
       mediaRecorder.start();
       setRecording(true);
     } catch (err) {
       console.error('Microphone access denied or error:', err);
-      streamRef.current?.getTracks().forEach(track => track.stop());
-      streamRef.current = null;
+      stopMediaTracks();
       if (err.name === 'NotAllowedError' || err.name === 'SecurityError') {
         alert('Microphone access is required for voice search. Please allow access in your browser settings.');
       } else {
@@ -746,7 +771,10 @@ const FindMate = () => {
         </div>
 
         <motion.button
+          type="button"
           onClick={recording ? stopRecording : startRecording}
+          aria-pressed={recording}
+          aria-label={recording ? 'Stop voice recording' : 'Start voice search recording'}
           whileTap={{ scale: 0.92 }}
           animate={recording ? { scale: [1, 1.08, 1], boxShadow: ['0 0 0px rgba(239,68,68,0)', '0 0 28px rgba(239,68,68,0.5)', '0 0 0px rgba(239,68,68,0)'] } : {}}
           transition={recording ? { repeat: Infinity, duration: 1.4 } : {}}

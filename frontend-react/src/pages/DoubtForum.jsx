@@ -17,17 +17,26 @@ import { Plus, MessageCircle, X, ChevronUp, Send, Tag, Loader2, AlertCircle, Clo
 import { getAvatarUrl } from '../utils/avatar';
 import DOMPurify from 'dompurify';
 
+const escapeHtml = (str) =>
+  str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+
 const sanitizeAndFormatMarkdown = (content) => {
   if (!content) return '';
-  const formatted = String(content)
+  const escaped = escapeHtml(String(content));
+  const formatted = escaped
     .replace(/```([\s\S]*?)```/g, '<pre class="bg-gray-100 dark:bg-gray-800 p-2.5 rounded-lg overflow-x-auto my-2 text-xs font-mono"><code>$1</code></pre>')
     .replace(/`([^`]+)`/g, '<code class="bg-gray-100 dark:bg-gray-800 px-1 py-0.5 rounded text-xs font-mono">$1</code>')
     .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
     .replace(/\*(.*?)\*/g, '<em>$1</em>');
 
   return DOMPurify.sanitize(formatted, {
-    ALLOWED_TAGS: ['b', 'i', 'em', 'strong', 'a', 'p', 'br', 'code', 'pre', 'ul', 'ol', 'li', 'blockquote', 'span', 'h1', 'h2', 'h3', 'h4'],
-    ALLOWED_ATTR: ['href', 'target', 'rel', 'class'],
+    ALLOWED_TAGS: ['em', 'strong', 'code', 'pre', 'br'],
+    ALLOWED_ATTR: ['class'],
   });
 };
 
@@ -171,15 +180,36 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
   const audioChunksRef = useRef([]);
   const streamRef = useRef(null);
   const recorderFormatRef = useRef({ mimeType: 'audio/webm', extension: 'webm' });
+  const isUnmountingRef = useRef(false);
+
+  const stopMediaTracks = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+  };
 
   const titleRef = useRef(null);
   const imageInputRef = useRef(null);
 
   useEffect(() => {
+    isUnmountingRef.current = false;
     setTimeout(() => titleRef.current?.focus(), 100);
     // Lock body scroll
     document.body.style.overflow = 'hidden';
-    return () => { document.body.style.overflow = ''; };
+    return () => {
+      isUnmountingRef.current = true;
+      document.body.style.overflow = '';
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // Ignore recorder stop errors during unmount
+        }
+      }
+      audioChunksRef.current = [];
+      stopMediaTracks();
+    };
   }, []);
 
   const handleImageSelect = async (e) => {
@@ -238,18 +268,19 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
       };
       mediaRecorder.onstop = async () => {
         const { mimeType, extension } = recorderFormatRef.current;
-        const audioBlob = new Blob(audioChunksRef.current, { type: mimeType });
+        const chunks = audioChunksRef.current;
+        audioChunksRef.current = [];
+        stopMediaTracks();
+        if (isUnmountingRef.current) return;
+        const audioBlob = new Blob(chunks, { type: mimeType });
         await handleVoiceToText(audioBlob, `doubt-voice.${extension}`);
-        stream.getTracks().forEach(track => track.stop());
-        streamRef.current = null;
       };
 
       mediaRecorder.start();
       setRecording(true);
     } catch (err) {
       console.error('Microphone access denied or error:', err);
-      streamRef.current?.getTracks().forEach(track => track.stop());
-      streamRef.current = null;
+      stopMediaTracks();
       if (err.name === 'NotAllowedError' || err.name === 'SecurityError') {
         setError('Microphone access is required for voice typing. Please allow access in your browser settings.');
       } else {

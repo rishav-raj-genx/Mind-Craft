@@ -1,5 +1,6 @@
 import { useMemo, useRef, useEffect } from 'react';
 import { BarChart2 } from 'lucide-react';
+import { IST_OFFSET_MS, getIstDateString } from '../utils/istDate';
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -92,25 +93,24 @@ export default function ConsistencyGraph({
     return map;
   }, [activeDates, activityDays, streakData]);
 
-  // Build 53-week (Sun-Sat) calendar grid ending on the upcoming Saturday of today
+  // Build 53-week (Sun-Sat) calendar grid ending on the upcoming Saturday of today (IST)
   const { columns, monthHeaders, totalActiveCount } = useMemo(() => {
-    // Current IST date calculation
-    const nowLocal = new Date();
-    const utcMs = nowLocal.getTime() + (nowLocal.getTimezoneOffset() * 60000);
-    const today = new Date(utcMs + (5.5 * 60 * 60 * 1000));
-    const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+    const now = new Date();
+    const todayStr = getIstDateString(now);
+    const today = new Date(now.getTime() + IST_OFFSET_MS);
+    today.setUTCHours(0, 0, 0, 0);
 
-    // Advance to upcoming Saturday (end of week)
+    // Advance to upcoming Saturday (end of week) in IST
     const endDate = new Date(today);
-    while (endDate.getDay() !== 6) {
-      endDate.setDate(endDate.getDate() + 1);
+    while (endDate.getUTCDay() !== 6) {
+      endDate.setUTCDate(endDate.getUTCDate() + 1);
     }
 
-    // Go back 52 full weeks (53 total columns) aligned to Sunday
+    // Go back 52 full weeks (53 total columns) aligned to Sunday in IST
     const startDate = new Date(endDate);
-    startDate.setDate(endDate.getDate() - (53 * 7) + 1);
-    while (startDate.getDay() !== 0) {
-      startDate.setDate(startDate.getDate() - 1);
+    startDate.setUTCDate(endDate.getUTCDate() - (53 * 7) + 1);
+    while (startDate.getUTCDay() !== 0) {
+      startDate.setUTCDate(startDate.getUTCDate() - 1);
     }
 
     const cols = [];
@@ -120,9 +120,9 @@ export default function ConsistencyGraph({
     while (currDate <= endDate) {
       const week = [];
       for (let row = 0; row < 7; row++) {
-        const y = currDate.getFullYear();
-        const m = currDate.getMonth();
-        const d = currDate.getDate();
+        const y = currDate.getUTCFullYear();
+        const m = currDate.getUTCMonth();
+        const d = currDate.getUTCDate();
         const dateStr = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
         const isFuture = dateStr > todayStr;
         const count = activityMap.get(dateStr) || 0;
@@ -136,6 +136,7 @@ export default function ConsistencyGraph({
           month: 'short',
           day: 'numeric',
           year: 'numeric',
+          timeZone: 'UTC',
         });
 
         const tooltipText = isFuture
@@ -153,7 +154,7 @@ export default function ConsistencyGraph({
           tooltipText,
         });
 
-        currDate.setDate(currDate.getDate() + 1);
+        currDate.setUTCDate(currDate.getUTCDate() + 1);
       }
 
       cols.push(week);

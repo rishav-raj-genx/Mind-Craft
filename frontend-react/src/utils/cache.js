@@ -20,3 +20,18 @@ export const writeCache = (key, data) => {
     // Ignore storage pressure/private-mode failures.
   }
 };
+
+export const clearCache = () => {
+  try {
+    const keysToRemove = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(CACHE_PREFIX)) {
+        keysToRemove.push(key);
+      }
+    }
+    keysToRemove.forEach((key) => localStorage.removeItem(key));
+  } catch {
+    // Ignore storage access failures.
+  }
+};

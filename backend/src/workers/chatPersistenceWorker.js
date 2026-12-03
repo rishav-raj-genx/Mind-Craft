@@ -1,6 +1,7 @@
 const { Worker } = require('bullmq');
 const { getRedisClients } = require('../config/redis');
 const { persistMessage } = require('../services/chatPersistenceService');
+const { sanitizeErrorForLog } = require('../utils/logRedactor');
 
 let workerInstance = null;
 
@@ -26,10 +27,10 @@ function startChatPersistenceWorker() {
 
   workerInstance.on('completed', (job) => console.log(`Chat message persisted: ${job.id}`));
   workerInstance.on('failed', (job, error) => {
-    console.error(`Chat message persistence failed: ${job?.id || 'unknown'}`, error);
+    console.error(`Chat message persistence failed: ${job?.id || 'unknown'}`, sanitizeErrorForLog(error));
   });
   workerInstance.on('error', (error) => {
-    console.error('Chat persistence worker error:', error);
+    console.error('Chat persistence worker error:', sanitizeErrorForLog(error));
   });
 
   return workerInstance;
@@ -45,7 +46,7 @@ async function closeChatPersistenceWorker() {
     await workerInstance.close();
     console.log('Chat persistence worker closed cleanly');
   } catch (err) {
-    console.error('Error closing chat persistence worker:', err);
+    console.error('Error closing chat persistence worker:', sanitizeErrorForLog(err));
   } finally {
     workerInstance = null;
   }
@@ -62,7 +63,7 @@ if (require.main === module) {
       console.log('Chat persistence worker closed successfully.');
       process.exit(0);
     } catch (err) {
-      console.error('Error during chat persistence worker shutdown:', err);
+      console.error('Error during chat persistence worker shutdown:', sanitizeErrorForLog(err));
       process.exit(1);
     }
   };

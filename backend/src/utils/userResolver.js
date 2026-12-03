@@ -86,14 +86,20 @@ async function autoProvisionUser(clerkUserId, claims = {}, profileData = {}) {
     // Graceful fallback for offline / test environments
   }
 
+  const verifiedClerkEmailObj =
+    clerkUser?.emailAddresses?.find((e) => e.id === clerkUser.primaryEmailAddressId) ||
+    clerkUser?.emailAddresses?.[0];
+  const isClerkEmailVerified =
+    !verifiedClerkEmailObj?.verification ||
+    verifiedClerkEmailObj.verification.status === 'verified';
+
   const primaryEmail =
-    profileData.email ||
-    clerkUser?.emailAddresses?.find((e) => e.id === clerkUser.primaryEmailAddressId)?.emailAddress ||
-    clerkUser?.emailAddresses?.[0]?.emailAddress ||
+    (isClerkEmailVerified ? verifiedClerkEmailObj?.emailAddress : null) ||
     claims.email ||
     `${clerkUserId}@clerk.internal`;
 
   const cleanEmail = String(primaryEmail).toLowerCase().trim();
+  const hasTrustedEmail = Boolean(cleanEmail && !cleanEmail.endsWith('@clerk.internal'));
 
   const displayName =
     profileData.name ||
@@ -108,13 +114,13 @@ async function autoProvisionUser(clerkUserId, claims = {}, profileData = {}) {
     claims.picture ||
     '';
 
-  // Check if an existing row matches this email (e.g. from prior invite or manual seed)
-  if (prisma.user?.findFirst) {
+  // Only link by email when verified and when the existing row is not owned by a different active Clerk user
+  if (hasTrustedEmail && prisma.user?.findFirst) {
     const existingByEmail = await prisma.user.findFirst({
-      where: { email: cleanEmail },
+      where: { email: cleanEmail, deletedAt: null },
       include: { college: true, department: true },
     });
-    if (existingByEmail) {
+    if (existingByEmail && (!existingByEmail.clerkUserId || existingByEmail.clerkUserId === clerkUserId)) {
       return prisma.user.update({
         where: { id: existingByEmail.id },
         data: { clerkUserId, deletedAt: null },

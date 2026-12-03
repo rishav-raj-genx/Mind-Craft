@@ -3,10 +3,17 @@ const { prisma } = require('../config/prisma');
 
 async function socketAuth(socket, next) {
   try {
-    const token = socket.handshake.auth?.token;
+    const rawToken = socket.handshake.auth?.token;
+    const token = typeof rawToken === 'string' ? rawToken.trim() : '';
     if (!token) {
       const error = new Error('AUTH_REQUIRED: Authentication token is required');
       error.data = { code: 'AUTH_REQUIRED' };
+      return next(error);
+    }
+
+    if (process.env.NODE_ENV === 'production' && !process.env.CLERK_SECRET_KEY) {
+      const error = new Error('AUTH_MISCONFIGURED: Authentication service unavailable');
+      error.data = { code: 'AUTH_MISCONFIGURED' };
       return next(error);
     }
 

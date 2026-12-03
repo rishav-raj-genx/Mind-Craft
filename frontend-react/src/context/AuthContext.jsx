@@ -2,6 +2,8 @@ import { createContext, useContext, useEffect, useMemo, useCallback, useState } 
 import { useAuth as useClerkAuth, useClerk, useUser } from '@clerk/react';
 import api, { setClerkTokenProvider } from '../config/api';
 import { queryClient, seedUserProfileCache } from '../config/queryClient';
+import { clearCache } from '../utils/cache';
+import { getIstDateString } from '../utils/istDate';
 
 const AuthContext = createContext({});
 
@@ -138,7 +140,7 @@ export const AuthProvider = ({ children }) => {
     const uid = currentUser?.uid || currentUser?.id;
     if (!uid) return;
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getIstDateString();
     const storageKey = `mindcraft_checkin_${uid}_${todayStr}`;
 
     if (localStorage.getItem(storageKey)) return;
@@ -210,6 +212,7 @@ export const AuthProvider = ({ children }) => {
     setIsRegistered(false);
     setNeedsOnboarding(false);
     setIsCheckingProfile(false);
+    clearCache();
     await signOut();
     queryClient.clear();
   }, [signOut]);

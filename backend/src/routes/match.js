@@ -352,10 +352,20 @@ router.post('/accept', requireAuth, [body('requestId').trim().notEmpty()], async
     }
 
     const thread = await prisma.$transaction(async (tx) => {
-      await tx.matchRequest.update({
-        where: { id: requestId },
-        data: { status: 'ACCEPTED', respondedAt: new Date() },
-      });
+      if (typeof tx.matchRequest?.updateMany === 'function') {
+        const updated = await tx.matchRequest.updateMany({
+          where: { id: requestId, status: 'PENDING' },
+          data: { status: 'ACCEPTED', respondedAt: new Date() },
+        });
+        if (!updated || updated.count === 0) {
+          throw Object.assign(new Error('Request not pending'), { statusCode: 400 });
+        }
+      } else {
+        await tx.matchRequest.update({
+          where: { id: requestId },
+          data: { status: 'ACCEPTED', respondedAt: new Date() },
+        });
+      }
 
       return tx.chatThread.create({
         data: {
@@ -415,6 +425,10 @@ router.post('/decline', requireAuth, [body('requestId').trim().notEmpty()], asyn
 
     if (request.recipient.clerkUserId !== req.user.clerkUserId && request.recipient.id !== req.user.id) {
       return res.status(403).json({ success: false, error: 'Unauthorized to decline this request' });
+    }
+
+    if (request.status !== 'PENDING') {
+      return res.status(400).json({ success: false, error: 'Request not pending' });
     }
 
     await prisma.matchRequest.update({

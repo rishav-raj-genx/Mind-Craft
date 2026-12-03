@@ -161,32 +161,36 @@ function formatDoubt(d, currentUserId = null) {
     dataUri: img.objectKey,
   }));
 
-  const answers = (d.answers || []).map((a) => ({
-    answerId: a.id,
-    id: a.id,
-    authorUid: a.author?.clerkUserId || a.authorId,
-    authorName: a.author?.name || 'Anonymous',
-    authorPhoto: a.author?.photoUrl || '',
-    authorAvatar: a.author?.photoUrl || '',
-    content: a.content,
-    createdAt: new Date(a.createdAt).getTime(),
-    isAccepted: a.isAccepted,
-  }));
+  const answers = (d.answers || []).map((a) => {
+    const isAnswerAuthorDeleted = Boolean(a.author?.deletedAt);
+    return {
+      answerId: a.id,
+      id: a.id,
+      authorUid: a.author?.clerkUserId || a.authorId,
+      authorName: isAnswerAuthorDeleted ? 'Deleted User' : (a.author?.name || 'Anonymous'),
+      authorPhoto: isAnswerAuthorDeleted ? '' : (a.author?.photoUrl || ''),
+      authorAvatar: isAnswerAuthorDeleted ? '' : (a.author?.photoUrl || ''),
+      content: a.content,
+      createdAt: new Date(a.createdAt).getTime(),
+      isAccepted: a.isAccepted,
+    };
+  });
 
   const upvotedBy = (d.votes || []).map((v) => v.user?.clerkUserId || v.userId);
   const hasUpvoted = currentUserId
     ? (d.votes || []).some((v) => v.userId === currentUserId || (v.user && v.user.clerkUserId === currentUserId))
     : false;
+  const isAuthorDeleted = Boolean(d.author?.deletedAt);
 
   return {
     id: d.id,
     questionId: d.id,
     authorUid: d.author?.clerkUserId || d.authorId,
-    authorName: d.author?.name || 'Anonymous',
-    authorPhoto: d.author?.photoUrl || '',
-    authorAvatar: d.author?.photoUrl || '',
-    authorCollege: d.author?.college?.name || '',
-    authorDepartment: d.author?.department?.name || '',
+    authorName: isAuthorDeleted ? 'Deleted User' : (d.author?.name || 'Anonymous'),
+    authorPhoto: isAuthorDeleted ? '' : (d.author?.photoUrl || ''),
+    authorAvatar: isAuthorDeleted ? '' : (d.author?.photoUrl || ''),
+    authorCollege: isAuthorDeleted ? '' : (d.author?.college?.name || ''),
+    authorDepartment: isAuthorDeleted ? '' : (d.author?.department?.name || ''),
     title: d.title,
     content: d.content,
     tag: d.primaryTag || 'General',
@@ -649,6 +653,10 @@ const handleAcceptAnswer = async (req, res, next) => {
       return res.status(404).json({ success: false, error: 'Answer not found' });
     }
 
+    if (answer.authorId === user.id || answer.author?.clerkUserId === req.user.clerkUserId) {
+      return res.status(403).json({ success: false, error: 'Authors cannot accept their own answer' });
+    }
+
     const txResult = await prisma.$transaction(async (tx) => {
       const currentDoubt = await tx.doubt.findUnique({
         where: { id },
@@ -752,11 +760,11 @@ router.delete('/:id', requireAuth, async (req, res, next) => {
       include: { author: true },
     });
 
-    if (!doubt) {
+    if (!doubt || doubt.deletedAt) {
       return res.status(404).json({ success: false, error: 'Doubt not found' });
     }
 
-    if (doubt.author.clerkUserId !== req.user.clerkUserId) {
+    if (doubt.authorId !== user.id && doubt.author?.clerkUserId !== req.user.clerkUserId) {
       return res.status(403).json({ success: false, error: 'Unauthorized to delete this doubt' });
     }
 

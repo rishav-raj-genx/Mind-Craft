@@ -1,6 +1,7 @@
 const { prisma } = require('../config/prisma');
 const { invalidateMatchingFeeds } = require('./matchingCache');
 const { invalidateAuthUserCache } = require('./authUserCache');
+const { permanentlyDeleteUser } = require('./accountDeletion');
 
 async function safeInvalidate(userId, ...clerkUserIds) {
   await Promise.all([
@@ -13,7 +14,11 @@ function getPrimaryEmail(data) {
   const addresses = data.email_addresses || [];
   const primaryId = data.primary_email_address_id;
   const primary = addresses.find((address) => address.id === primaryId) || addresses[0];
-  return primary?.email_address?.toLowerCase().trim() || null;
+  if (!primary?.email_address) return null;
+  if (primary.verification && primary.verification.status !== 'verified') {
+    return null;
+  }
+  return primary.email_address.toLowerCase().trim() || null;
 }
 
 function getDisplayName(data) {
@@ -24,11 +29,13 @@ function getDisplayName(data) {
 }
 
 function identityFields(data) {
-  const email = getPrimaryEmail(data) || (data.id ? `${data.id}@clerk.internal` : `user_${Date.now()}@clerk.internal`);
+  const verifiedEmail = getPrimaryEmail(data);
+  const email = verifiedEmail || (data.id ? `${data.id}@clerk.internal` : `user_${Date.now()}@clerk.internal`);
 
   return {
     clerkUserId: data.id,
     email,
+    hasVerifiedEmail: Boolean(verifiedEmail),
     name: getDisplayName(data),
     photoUrl: data.image_url || data.profile_image_url || null,
   };
@@ -40,21 +47,30 @@ async function findUserByIdentity(fields) {
   });
   if (byClerkId) return byClerkId;
 
+  if (!fields.hasVerifiedEmail || !fields.email || fields.email.endsWith('@clerk.internal')) {
+    return null;
+  }
+
   return prisma.user.findFirst({
     where: {
       email: {
         equals: fields.email,
         mode: 'insensitive',
       },
+      deletedAt: null,
     },
   });
 }
 
 async function updateExistingUser(existing, fields) {
+  if (existing.deletedAt) {
+    return existing;
+  }
+  const { hasVerifiedEmail: _hasVerifiedEmail, ...dbFields } = fields;
   const updated = await prisma.user.update({
     where: { id: existing.id },
     data: {
-      ...fields,
+      ...dbFields,
       deletedAt: null,
     },
   });
@@ -64,6 +80,7 @@ async function updateExistingUser(existing, fields) {
 
 async function syncCreatedUser(data) {
   const fields = identityFields(data);
+  const { hasVerifiedEmail: _hasVerifiedEmail, ...dbFields } = fields;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       const existing = await findUserByIdentity(fields);
@@ -73,7 +90,7 @@ async function syncCreatedUser(data) {
         return updated;
       }
 
-      const created = await prisma.user.create({ data: fields });
+      const created = await prisma.user.create({ data: dbFields });
       console.log(`[Clerk Webhook] Created new user with clerkUserId: ${fields.clerkUserId}`);
       await safeInvalidate(created.id, fields.clerkUserId);
       return created;
@@ -102,15 +119,20 @@ async function syncCreatedUser(data) {
 
 async function syncUpdatedUser(data) {
   const fields = identityFields(data);
+  const { hasVerifiedEmail: _hasVerifiedEmail, ...dbFields } = fields;
   try {
     const existing = await prisma.user.findUnique({
       where: { clerkUserId: fields.clerkUserId },
     });
     if (existing) {
+      if (existing.deletedAt) {
+        console.log(`[Clerk Webhook] Ignored update for deactivated user ${fields.clerkUserId}`);
+        return existing;
+      }
       const updated = await prisma.user.update({
         where: { id: existing.id },
         data: {
-          ...fields,
+          ...dbFields,
           deletedAt: null,
         },
       });
@@ -131,15 +153,8 @@ async function deactivateUser(data) {
       where: { clerkUserId: data.id },
     });
     if (!user) return null;
-    const deleted = await prisma.user.update({
-      where: { id: user.id },
-      data: {
-        deletedAt: new Date(),
-        profileComplete: false,
-      },
-    });
-    console.log(`[Clerk Webhook] Deactivated user ${data.id}`);
-    await safeInvalidate(deleted.id, deleted.clerkUserId);
+    const deleted = await permanentlyDeleteUser(user, { deleteClerkUser: false });
+    console.log(`[Clerk Webhook] Permanently anonymized & deactivated user ${data.id}`);
     return deleted;
   } catch (err) {
     console.error(`[Clerk Webhook] Failed to deactivate user ${data.id}:`, err.message);

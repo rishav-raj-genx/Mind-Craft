@@ -2,6 +2,7 @@ const express = require('express');
 const { Webhook } = require('svix');
 const { prisma } = require('../config/prisma');
 const { processClerkEvent } = require('../services/clerkUserSync');
+const { redactSensitiveText } = require('../utils/logRedactor');
 
 const router = express.Router();
 
@@ -23,10 +24,13 @@ router.post('/', express.raw({ type: '*/*' }), async (req, res, next) => {
 
   let event;
   try {
+    if (!Buffer.isBuffer(req.body) && typeof req.body !== 'string') {
+      return res.status(400).json({ success: false, error: 'Invalid raw webhook payload' });
+    }
     const webhook = new Webhook(secret);
     const rawPayload = Buffer.isBuffer(req.body)
       ? req.body.toString('utf8')
-      : (typeof req.body === 'string' ? req.body : JSON.stringify(req.body));
+      : req.body;
 
     event = webhook.verify(rawPayload, {
       'svix-id': svixId,
@@ -65,12 +69,13 @@ router.post('/', express.raw({ type: '*/*' }), async (req, res, next) => {
     console.log(`[Clerk Webhook] Event ${svixId} (${event.type}) processed successfully`);
     return res.json({ success: true });
   } catch (err) {
-    console.error(`[Clerk Webhook] Event ${svixId} execution failed:`, err.message);
+    const safeMsg = redactSensitiveText(err.message);
+    console.error(`[Clerk Webhook] Event ${svixId} execution failed:`, safeMsg);
     await prisma.clerkWebhookEvent.update({
       where: { clerkEventId: svixId },
-      data: { failedAt: new Date(), error: err.message },
+      data: { failedAt: new Date(), error: safeMsg },
     }).catch((recordError) => {
-      console.error('[Clerk Webhook] Failed to record error state:', recordError.message);
+      console.error('[Clerk Webhook] Failed to record error state:', redactSensitiveText(recordError.message));
     });
     return next(err);
   }

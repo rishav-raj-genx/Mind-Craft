@@ -11,8 +11,14 @@ const AUTH_USER_INCLUDE = {
 
 function getBearerToken(req) {
   const header = req.get('authorization') || '';
-  const [scheme, token] = header.split(' ');
-  return scheme?.toLowerCase() === 'bearer' && token ? token.trim() : null;
+  const match = /^Bearer\s+(\S+)$/i.exec(header.trim());
+  return match ? match[1] : null;
+}
+
+function isOnboardingRoute(req, suffix) {
+  if (req.method && req.method.toUpperCase() !== 'POST') return false;
+  const pathname = (req.path || (typeof req.url === 'string' ? req.url.split('?')[0] : '')).replace(/\/+$/, '') || '/';
+  return pathname === suffix || pathname === `/api/user${suffix}` || pathname === `/api/users${suffix}`;
 }
 
 async function authenticate(req, options = {}) {
@@ -20,6 +26,12 @@ async function authenticate(req, options = {}) {
   if (!token) {
     const error = new Error('Unauthorized: Invalid or missing token');
     error.statusCode = 401;
+    throw error;
+  }
+
+  if (process.env.NODE_ENV === 'production' && !process.env.CLERK_SECRET_KEY) {
+    const error = new Error('Authentication service misconfigured');
+    error.statusCode = 500;
     throw error;
   }
 
@@ -41,20 +53,9 @@ async function authenticate(req, options = {}) {
     throw error;
   }
 
-  const isRegisterRoute = Boolean(
-    req.path === '/register' ||
-    req.path?.endsWith('/register') ||
-    req.originalUrl?.includes('/register') ||
-    req.url?.includes('/register')
-  );
-  const isUserSyncRoute = Boolean(
-    req.path === '/sync' ||
-    req.path?.endsWith('/sync') ||
-    req.originalUrl?.includes('/sync') ||
-    req.url?.includes('/sync')
-  );
+  const isRegisterRoute = isOnboardingRoute(req, '/register');
+  const isUserSyncRoute = isOnboardingRoute(req, '/sync');
   const allowUnregistered = Boolean(options.allowUnregistered || isRegisterRoute);
-  const allowReactivation = isRegisterRoute || isUserSyncRoute;
 
   const user = await getOrLoadAuthUser(
     clerkUserId,
@@ -65,19 +66,6 @@ async function authenticate(req, options = {}) {
   );
 
   if (user && user.deletedAt) {
-    if (allowReactivation) {
-      req.auth = { ...claims, userId: clerkUserId, clerkUserId };
-      req.user = {
-        ...user,
-        clerkUserId,
-        uid: clerkUserId,
-        email: claims.email || user.email || '',
-        name: claims.name || user.name || '',
-        profileComplete: false,
-        isUnregistered: true,
-      };
-      return req.user;
-    }
     const error = new Error('This account has been deactivated');
     error.statusCode = 403;
     throw error;
@@ -108,12 +96,7 @@ async function authenticate(req, options = {}) {
 
 async function requireAuth(req, res, next) {
   try {
-    const isRegister = Boolean(
-      req.path === '/register' ||
-      req.path?.endsWith('/register') ||
-      req.originalUrl?.includes('/register') ||
-      req.url?.includes('/register')
-    );
+    const isRegister = isOnboardingRoute(req, '/register');
     await authenticate(req, { allowUnregistered: isRegister });
     return next();
   } catch (err) {

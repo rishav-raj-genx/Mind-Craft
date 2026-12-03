@@ -70,7 +70,7 @@ async function completeSession(sessionId) {
     success: true,
     notificationSent,
     alreadyCompleted,
-    meetLink: session.mode === 'ONLINE' ? `https://meet.jit.si/MindCraft-${session.id}` : '',
+    meetLink: '',
   };
 }
 

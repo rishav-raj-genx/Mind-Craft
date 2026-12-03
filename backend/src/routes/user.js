@@ -1,3 +1,4 @@
+const net = require('node:net');
 const express = require('express');
 const router = express.Router();
 
@@ -8,6 +9,8 @@ const { getBalance, getTransactionHistory } = require('../services/tokenEconomy'
 const { getUserSkillGraph } = require('../services/matchingEngine');
 const { invalidateMatchingFeeds } = require('../services/matchingCache');
 const { invalidateAuthUserCache } = require('../services/authUserCache');
+const { permanentlyDeleteUser } = require('../services/accountDeletion');
+const { clerkClient } = require('../config/clerk');
 const { calculateStreak, recordCheckIn, toDateString } = require('../services/streakCalculator');
 const { evaluateAndPersistBadges } = require('../services/badgeCalculator');
 const { getPagination } = require('../utils/pagination');
@@ -47,6 +50,39 @@ async function withPrismaRaceRetry(operation, attempts = 3) {
   throw new Error('Database operation could not be completed after retries');
 }
 
+const SAFE_IMAGE_DATA_URI_REGEX = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i;
+
+function isPrivateOrReservedHostname(hostname) {
+  const host = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const ipType = net.isIP(host);
+  if (ipType === 4) {
+    const parts = host.split('.').map(Number);
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  } else if (ipType === 6) {
+    if (host === '::1' || host === '::' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) {
+      return true;
+    }
+    if (host.startsWith('::ffff:')) {
+      return isPrivateOrReservedHostname(host.slice(7));
+    }
+  }
+  return false;
+}
+
 function validateMediaUrl(value, fieldLabel) {
   if (value === undefined || value === null) return undefined;
   const normalized = String(value).trim();
@@ -56,6 +92,31 @@ function validateMediaUrl(value, fieldLabel) {
     err.statusCode = 413;
     throw err;
   }
+
+  if (normalized.toLowerCase().startsWith('data:')) {
+    if (!SAFE_IMAGE_DATA_URI_REGEX.test(normalized)) {
+      const err = new Error(`${fieldLabel} must be a valid PNG, JPEG, or WebP image.`);
+      err.statusCode = 400;
+      throw err;
+    }
+    return normalized;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(normalized);
+  } catch (_err) {
+    const err = new Error(`${fieldLabel} must be a valid HTTPS image URL.`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (parsed.protocol !== 'https:' || isPrivateOrReservedHostname(parsed.hostname)) {
+    const err = new Error(`${fieldLabel} must use a public HTTPS URL.`);
+    err.statusCode = 400;
+    throw err;
+  }
+
   return normalized;
 }
 
@@ -254,13 +315,36 @@ async function upsertCollegeAndDepartment(client, college, collegeLocation, depa
   return { collegeId, departmentId };
 }
 
+async function resolveVerifiedEmail(req, clerkUserId) {
+  const claimEmail = req.user?.email || req.auth?.email;
+  if (claimEmail && typeof claimEmail === 'string' && !claimEmail.endsWith('@clerk.internal')) {
+    return claimEmail.trim().toLowerCase();
+  }
+  try {
+    if (clerkClient?.users?.getUser) {
+      const clerkUser = await clerkClient.users.getUser(clerkUserId);
+      const primary =
+        clerkUser?.emailAddresses?.find((e) => e.id === clerkUser.primaryEmailAddressId) ||
+        clerkUser?.emailAddresses?.[0];
+      const verified = !primary?.verification || primary.verification.status === 'verified';
+      if (verified && primary?.emailAddress) {
+        return primary.emailAddress.trim().toLowerCase();
+      }
+    }
+  } catch (_err) {
+    // Fallback to internal Clerk identifier email when Clerk API is unreachable
+  }
+  return `${clerkUserId}@clerk.internal`;
+}
+
 async function findUserByIdentity(tx, clerkUserId, email) {
+  const hasTrustedEmail = Boolean(email && !email.endsWith('@clerk.internal'));
   if (tx.user?.findFirst) {
     return tx.user.findFirst({
       where: {
         OR: [
           { clerkUserId },
-          ...(email ? [{ email: { equals: email, mode: 'insensitive' } }] : []),
+          ...(hasTrustedEmail ? [{ email: { equals: email, mode: 'insensitive' }, deletedAt: null }] : []),
         ],
       },
     });
@@ -268,14 +352,14 @@ async function findUserByIdentity(tx, clerkUserId, email) {
   if (tx.user?.findUnique) {
     const byClerk = await tx.user.findUnique({ where: { clerkUserId } });
     if (byClerk) return byClerk;
-    if (email) {
+    if (hasTrustedEmail) {
       return tx.user.findUnique({ where: { email } }).catch(() => null);
     }
   }
   return null;
 }
 
-function normalizeUser(u) {
+function normalizeUser(u, { includePrivate = false } = {}) {
   if (!u) return null;
   const teaches = (u.skills || [])
     .filter((s) => s.kind === 'TEACHES')
@@ -284,11 +368,10 @@ function normalizeUser(u) {
     .filter((s) => s.kind === 'LEARNS')
     .map((s) => s.skill?.name || s.name || s);
 
-  return {
+  const base = {
     id: u.id,
     uid: u.clerkUserId,
     clerkUserId: u.clerkUserId,
-    email: u.email,
     name: u.name,
     photoUrl: u.photoUrl || '',
     bannerUrl: u.bannerUrl || '',
@@ -299,8 +382,6 @@ function normalizeUser(u) {
     department: u.department?.name || '',
     departmentId: u.departmentId || null,
     year: u.year || '',
-    latitude: u.latitude === null || u.latitude === undefined ? 0 : Number(u.latitude),
-    longitude: u.longitude === null || u.longitude === undefined ? 0 : Number(u.longitude),
     averageRating: Number(u.averageRating) || 0,
     totalSessions: u.totalSessions || 0,
     mind_tokens: u.mindTokens || 0,
@@ -313,6 +394,14 @@ function normalizeUser(u) {
     learns,
     createdAt: u.createdAt ? new Date(u.createdAt).getTime() : Date.now(),
   };
+
+  if (includePrivate) {
+    base.email = u.email;
+    base.latitude = u.latitude === null || u.latitude === undefined ? 0 : Number(u.latitude);
+    base.longitude = u.longitude === null || u.longitude === undefined ? 0 : Number(u.longitude);
+  }
+
+  return base;
 }
 
 async function prepareProfileDependencies(payload, defaults = {}) {
@@ -343,9 +432,7 @@ async function prepareProfileDependencies(payload, defaults = {}) {
 router.post('/register', requireClerkAuth, async (req, res, next) => {
   try {
     const clerkUserId = req.user.clerkUserId;
-    const email = String(req.user.email || req.body.email || `${clerkUserId}@clerk.internal`)
-      .trim()
-      .toLowerCase();
+    const email = await resolveVerifiedEmail(req, clerkUserId);
     const {
       name,
       collegeLocation,
@@ -365,6 +452,12 @@ router.post('/register', requireClerkAuth, async (req, res, next) => {
 
     const user = await withPrismaRaceRetry(() => prisma.$transaction(async (tx) => {
       const existing = await findUserByIdentity(tx, clerkUserId, email);
+      if (existing && existing.deletedAt) {
+        throw Object.assign(new Error('This account has been deactivated'), { statusCode: 403 });
+      }
+      if (existing && existing.clerkUserId && existing.clerkUserId !== clerkUserId) {
+        throw Object.assign(new Error('An account with this email already exists'), { statusCode: 409 });
+      }
 
       const userData = {
         name: (name && typeof name === 'string' && name.trim()) || existing?.name || email.split('@')[0] || 'Mindcraft Student',
@@ -423,7 +516,7 @@ router.post('/register', requireClerkAuth, async (req, res, next) => {
 
     const fullUser = await resolveUser(user.id, { include: PROFILE_INCLUDE });
 
-    const normalized = normalizeUser(fullUser || user);
+    const normalized = normalizeUser(fullUser || user, { includePrivate: true });
     res.status(200).json({
       success: true,
       registered: true,
@@ -439,9 +532,7 @@ router.post('/register', requireClerkAuth, async (req, res, next) => {
 router.post('/sync', requireClerkAuth, async (req, res, next) => {
   try {
     const clerkUserId = req.user.clerkUserId;
-    const email = String(req.user.email || req.body.email || `${clerkUserId}@clerk.internal`)
-      .trim()
-      .toLowerCase();
+    const email = await resolveVerifiedEmail(req, clerkUserId);
     const {
       name,
       college,
@@ -464,6 +555,12 @@ router.post('/sync', requireClerkAuth, async (req, res, next) => {
 
     const syncedUser = await withPrismaRaceRetry(() => prisma.$transaction(async (tx) => {
       const existing = await findUserByIdentity(tx, clerkUserId, email);
+      if (existing && existing.deletedAt) {
+        throw Object.assign(new Error('This account has been deactivated'), { statusCode: 403 });
+      }
+      if (existing && existing.clerkUserId && existing.clerkUserId !== clerkUserId) {
+        throw Object.assign(new Error('An account with this email already exists'), { statusCode: 409 });
+      }
 
       const hasProfileFields = Boolean(existing?.profileComplete || (college && department));
       const userData = {
@@ -505,7 +602,7 @@ router.post('/sync', requireClerkAuth, async (req, res, next) => {
       include: PROFILE_INCLUDE,
     });
 
-    const normalized = normalizeUser(fullUser || syncedUser);
+    const normalized = normalizeUser(fullUser || syncedUser, { includePrivate: true });
     res.status(200).json({
       success: true,
       message: 'User synced successfully',
@@ -568,7 +665,7 @@ async function handleProfileUpdate(targetUser, payload) {
     include: PROFILE_INCLUDE,
   });
 
-  return normalizeUser(updated || targetUser);
+  return normalizeUser(updated || targetUser, { includePrivate: true });
 }
 
 router.put('/profile', requireAuth, async (req, res, next) => {
@@ -686,7 +783,7 @@ router.get('/me', requireClerkAuth, async (req, res, next) => {
       });
     }
 
-    const formatted = normalizeUser(user);
+    const formatted = normalizeUser(user, { includePrivate: true });
     return res.status(200).json({
       success: true,
       registered: true,
@@ -694,6 +791,21 @@ router.get('/me', requireClerkAuth, async (req, res, next) => {
       user: formatted,
       data: formatted,
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete('/me', requireAuth, async (req, res, next) => {
+  try {
+    const user = await resolveUser(req.user.clerkUserId || req.user.id);
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'User not found' });
+    }
+
+    await permanentlyDeleteUser(user, { deleteClerkUser: true });
+
+    res.json({ success: true, message: 'Account permanently deleted' });
   } catch (err) {
     next(err);
   }
@@ -719,6 +831,11 @@ router.get('/:uid/profile', requireAuth, async (req, res, next) => {
       }
     }
 
+    const isOwner = Boolean(
+      (user.clerkUserId && user.clerkUserId === req.user?.clerkUserId) ||
+      (user.id && user.id === req.user?.id),
+    );
+
     const uid = user.clerkUserId;
     const directTeaches = (user.skills || []).filter((s) => s.kind === 'TEACHES').map((s) => s.skill?.name || s.name || s);
     const directLearns = (user.skills || []).filter((s) => s.kind === 'LEARNS').map((s) => s.skill?.name || s.name || s);
@@ -730,7 +847,7 @@ router.get('/:uid/profile', requireAuth, async (req, res, next) => {
 
     const [tokenBalance, transactions, streak, skillGraph, completedSessionsCount, aggregateHours, ratedSessions] = await Promise.all([
       getBalance(uid).catch(() => 0),
-      getTransactionHistory(uid, 10).catch(() => []),
+      isOwner ? getTransactionHistory(uid, 10).catch(() => []) : Promise.resolve([]),
       calculateStreak(uid).catch(() => ({
         currentStreak: user.currentStreak || 0,
         longestStreak: user.longestStreak || 0,
@@ -806,10 +923,10 @@ router.get('/:uid/profile', requireAuth, async (req, res, next) => {
     res.json({
       success: true,
       data: {
-        user: normalizeUser(user),
+        user: normalizeUser(user, { includePrivate: isOwner }),
         profileComplete: Boolean(user.profileComplete),
         tokenBalance,
-        recentTransactions: transactions,
+        recentTransactions: isOwner ? transactions : [],
         streak,
         skillGraph,
         reviews,
@@ -983,7 +1100,11 @@ router.get('/:uid', requireAuth, async (req, res, next) => {
         return res.status(404).json({ success: false, error: 'User not found' });
       }
     }
-    res.json({ success: true, data: normalizeUser(user) });
+    const isOwner = Boolean(
+      (user.clerkUserId && user.clerkUserId === req.user?.clerkUserId) ||
+      (user.id && user.id === req.user?.id),
+    );
+    res.json({ success: true, data: normalizeUser(user, { includePrivate: isOwner }) });
   } catch (err) {
     next(err);
   }
@@ -996,15 +1117,9 @@ router.delete('/:uid', requireAuth, async (req, res, next) => {
       return res.status(403).json({ success: false, error: "Cannot delete another user's profile" });
     }
 
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { deletedAt: new Date() },
-    });
+    await permanentlyDeleteUser(user, { deleteClerkUser: true });
 
-    await safeInvalidateMatchingFeeds(user.id);
-    await safeInvalidateAuthUser(user.clerkUserId);
-
-    res.json({ success: true, message: 'User deleted' });
+    res.json({ success: true, message: 'Account permanently deleted' });
   } catch (err) {
     next(err);
   }

@@ -10,8 +10,11 @@ import 'react-datepicker/dist/react-datepicker.css';
 import { readCache, writeCache } from '../utils/cache';
 import { useAppContext } from '../context/AppContext';
 import { getAvatarUrl } from '../utils/avatar';
+import { getSafeHttpsUrl, getSafeMediaUrl, getSafeWebUrl } from '../utils/urlSafety';
 
 import RatingModal from '../components/RatingModal';
+
+const MAX_CHAT_MESSAGE_LENGTH = 4000;
 
 const getMessageTime = (timestamp) => Number(timestamp || Date.now());
 
@@ -393,9 +396,14 @@ const Chat = () => {
 
   const handleSend = async (e) => {
     e.preventDefault();
-    if (!inputText.trim()) return;
+    const trimmed = inputText.trim();
+    if (!trimmed) return;
+    if (trimmed.length > MAX_CHAT_MESSAGE_LENGTH) {
+      alert(`Message cannot exceed ${MAX_CHAT_MESSAGE_LENGTH} characters.`);
+      return;
+    }
 
-    const text = inputText;
+    const text = trimmed;
     setInputText('');
 
     if (editingMsg) {
@@ -461,8 +469,9 @@ const Chat = () => {
     try {
       // Use the URL-based Google Calendar export (no OAuth required)
       const res = await sessionService.exportToCalendar(sessionId);
-      if (res.data?.htmlLink) {
-        window.open(res.data.htmlLink, '_blank');
+      const safeCalendarUrl = getSafeHttpsUrl(res.data?.htmlLink, '');
+      if (safeCalendarUrl) {
+        window.open(safeCalendarUrl, '_blank', 'noopener,noreferrer');
       } else {
         alert('Could not generate calendar link.');
       }
@@ -523,7 +532,7 @@ const Chat = () => {
                 >
                   <div className="relative shrink-0">
                     <img 
-                      src={partner?.photoUrl || getAvatarUrl(partner?.name || 'User')} 
+                      src={getSafeMediaUrl(partner?.photoUrl) || getAvatarUrl(partner?.name || 'User')} 
                       alt="Avatar" 
                       className="w-14 h-14 rounded-full object-cover" 
                     />
@@ -582,7 +591,7 @@ const Chat = () => {
                         className="flex items-center gap-3 w-full p-3 rounded-2xl hover:bg-gray-50 dark:hover:bg-surface-raised transition-colors text-left"
                       >
                         <img 
-                          src={user.photoUrl || getAvatarUrl(user.name || 'User')}
+                          src={getSafeMediaUrl(user.photoUrl) || getAvatarUrl(user.name || 'User')}
                           alt={user.name}
                           className="w-12 h-12 rounded-full object-cover"
                         />
@@ -617,7 +626,7 @@ const Chat = () => {
           </button>
           <button onClick={() => partner?.uid && navigate(`/profile/${partner.uid}`)} className="flex items-center gap-3 text-left">
             <div className="relative">
-              <img src={partner?.photoUrl || getAvatarUrl(partner?.name || 'Study Partner')} alt={partner?.name || 'Study Partner'} className="w-10 h-10 rounded-full object-cover" />
+              <img src={getSafeMediaUrl(partner?.photoUrl) || getAvatarUrl(partner?.name || 'Study Partner')} alt={partner?.name || 'Study Partner'} className="w-10 h-10 rounded-full object-cover" />
               <div className="absolute bottom-0 right-0 w-3 h-3 bg-green-500 border-2 border-white dark:border-background-deep rounded-full"></div>
             </div>
             <div>
@@ -728,13 +737,14 @@ const Chat = () => {
                   }}
                 >
                   <p className="font-body-md text-[15px] break-words whitespace-pre-wrap">
-                    {msg.text.split(/(https?:\/\/[^\s]+)/g).map((part, i) => 
-                      /(https?:\/\/[^\s]+)/.test(part) ? (
-                        <a key={i} href={part} target="_blank" rel="noreferrer" className="underline text-blue-300 hover:text-blue-200">{part}</a>
+                    {String(msg.text || '').split(/(https?:\/\/[^\s]+)/g).map((part, i) => {
+                      const safeUrl = /(https?:\/\/[^\s]+)/.test(part) ? getSafeWebUrl(part, '') : '';
+                      return safeUrl ? (
+                        <a key={i} href={safeUrl} target="_blank" rel="noopener noreferrer" className="underline text-blue-300 hover:text-blue-200">{part}</a>
                       ) : (
                         <span key={i}>{part}</span>
-                      )
-                    )}
+                      );
+                    })}
                   </p>
                   <div className={`text-xs flex items-center justify-end gap-1 mt-1.5 opacity-90 ${isMine ? 'text-purple-100' : 'text-gray-500'}`}>
                     {msg.isEdited && <span className="mr-1 italic text-[10px]">Edited</span>}
@@ -797,6 +807,7 @@ const Chat = () => {
             <input 
               type="text" 
               value={inputText}
+              maxLength={MAX_CHAT_MESSAGE_LENGTH}
               onChange={handleTyping}
               placeholder="Type a message..." 
               className="flex-1 bg-transparent px-4 py-3 max-h-32 font-body-md text-gray-900 dark:text-on-surface focus:outline-none placeholder:text-gray-500 w-full"

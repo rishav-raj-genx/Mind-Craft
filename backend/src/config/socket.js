@@ -12,7 +12,35 @@ let io;
 const activeUserSockets = new Map();
 const MESSAGE_RATE_LIMIT_MAX = 5;
 const MESSAGE_RATE_LIMIT_WINDOW_MS = 2000;
+const TYPING_RATE_LIMIT_MAX = 10;
+const TYPING_RATE_LIMIT_WINDOW_MS = 2000;
+const READ_RATE_LIMIT_MAX = 10;
+const READ_RATE_LIMIT_WINDOW_MS = 2000;
+const MAX_CHAT_MESSAGE_LENGTH = 4000;
+const MAX_CLIENT_MESSAGE_ID_LENGTH = 128;
 const QUEUE_ENQUEUE_TIMEOUT_MS = 2500;
+
+function createTokenBucket(maxTokens, windowMs) {
+  const bucket = { tokens: maxTokens, lastRefill: Date.now() };
+  return () => {
+    const now = Date.now();
+    const elapsed = now - bucket.lastRefill;
+    if (elapsed > 0) {
+      const refill = (elapsed / windowMs) * maxTokens;
+      bucket.tokens = Math.min(maxTokens, bucket.tokens + refill);
+      bucket.lastRefill = now;
+    }
+    if (bucket.tokens < 1) {
+      return false;
+    }
+    bucket.tokens -= 1;
+    return true;
+  };
+}
+
+function isNonEmptyString(value, maxLength = Infinity) {
+  return typeof value === 'string' && value.trim().length > 0 && value.trim().length <= maxLength;
+}
 
 function userRoom(userId) {
   return `user:${userId}`;
@@ -42,7 +70,9 @@ function getSocketAllowedOrigins() {
   }
 
   if (origins.length === 0) {
-    return ['http://localhost:5173', 'http://localhost:3000'];
+    return process.env.NODE_ENV === 'production'
+      ? []
+      : ['http://localhost:5173', 'http://localhost:3000'];
   }
 
   return origins;
@@ -107,28 +137,29 @@ function initSocketServer(httpServer) {
       socket.join(userRoom(user.clerkUserId));
     }
 
-    const messageBucket = {
-      tokens: MESSAGE_RATE_LIMIT_MAX,
-      lastRefill: Date.now(),
-    };
+    const consumeMessageToken = createTokenBucket(MESSAGE_RATE_LIMIT_MAX, MESSAGE_RATE_LIMIT_WINDOW_MS);
+    const consumeTypingToken = createTokenBucket(TYPING_RATE_LIMIT_MAX, TYPING_RATE_LIMIT_WINDOW_MS);
+    const consumeReadToken = createTokenBucket(READ_RATE_LIMIT_MAX, READ_RATE_LIMIT_WINDOW_MS);
 
-    const consumeMessageToken = () => {
-      const now = Date.now();
-      const elapsed = now - messageBucket.lastRefill;
-      if (elapsed > 0) {
-        const refill = (elapsed / MESSAGE_RATE_LIMIT_WINDOW_MS) * MESSAGE_RATE_LIMIT_MAX;
-        messageBucket.tokens = Math.min(MESSAGE_RATE_LIMIT_MAX, messageBucket.tokens + refill);
-        messageBucket.lastRefill = now;
+    const verifyThreadParticipant = async (threadId, userId) => {
+      if (!isNonEmptyString(threadId, 128) || !isNonEmptyString(userId, 128)) {
+        return null;
       }
-      if (messageBucket.tokens < 1) {
-        return false;
+      const participant = await prisma.chatParticipant.findUnique({
+        where: {
+          threadId_userId: { threadId: threadId.trim(), userId },
+        },
+        select: { threadId: true, userId: true, leftAt: true },
+      });
+      if (!participant || participant.leftAt) {
+        return null;
       }
-      messageBucket.tokens -= 1;
-      return true;
+      return participant;
     };
 
     socket.on('thread:join', async (payload = {}, acknowledge = () => {}) => {
-      const threadId = payload?.threadId;
+      const rawThreadId = payload?.threadId;
+      const threadId = isNonEmptyString(rawThreadId, 128) ? rawThreadId.trim() : '';
       const effectiveUserId = socket.userId || socket.user?.id;
 
       if (!threadId) {
@@ -144,14 +175,9 @@ function initSocketServer(httpServer) {
       }
 
       try {
-        const participant = await prisma.chatParticipant.findUnique({
-          where: {
-            threadId_userId: { threadId, userId: effectiveUserId },
-          },
-          select: { threadId: true, userId: true, leftAt: true },
-        });
+        const participant = await verifyThreadParticipant(threadId, effectiveUserId);
 
-        if (!participant || participant.leftAt) {
+        if (!participant) {
           socket.emit('error', { message: 'Unauthorized thread access' });
           if (typeof acknowledge === 'function') {
             acknowledge({ ok: false, error: 'Unauthorized thread access' });
@@ -175,7 +201,8 @@ function initSocketServer(httpServer) {
       }
     });
 
-    socket.on('thread:leave', ({ threadId } = {}, acknowledge = () => {}) => {
+    socket.on('thread:leave', (payload = {}, acknowledge = () => {}) => {
+      const threadId = isNonEmptyString(payload?.threadId, 128) ? payload.threadId.trim() : '';
       if (threadId) {
         socket.leave(threadRoom(threadId));
       }
@@ -185,13 +212,27 @@ function initSocketServer(httpServer) {
     });
 
     socket.on('chat:message', async (payload = {}, acknowledge = () => {}) => {
-      const threadId = payload?.threadId;
+      const threadId = isNonEmptyString(payload?.threadId, 128) ? payload.threadId.trim() : '';
       const text = payload?.text;
-      const clientMessageId = payload?.clientMessageId || randomUUID();
+      const rawClientMsgId = payload?.clientMessageId;
+      const clientMessageId = isNonEmptyString(rawClientMsgId, MAX_CLIENT_MESSAGE_ID_LENGTH)
+        ? rawClientMsgId.trim()
+        : randomUUID();
       const verifiedUserId = socket.userId || socket.user?.id;
 
       if (!threadId || typeof text !== 'string' || !text.trim()) {
         const errPayload = { ok: false, error: 'threadId and text are required' };
+        socket.emit('error', { message: errPayload.error });
+        if (typeof acknowledge === 'function') acknowledge(errPayload);
+        return;
+      }
+
+      const trimmedText = text.trim();
+      if (trimmedText.length > MAX_CHAT_MESSAGE_LENGTH) {
+        const errPayload = {
+          ok: false,
+          error: `Message exceeds maximum length of ${MAX_CHAT_MESSAGE_LENGTH} characters`,
+        };
         socket.emit('error', { message: errPayload.error });
         if (typeof acknowledge === 'function') acknowledge(errPayload);
         return;
@@ -212,14 +253,9 @@ function initSocketServer(httpServer) {
       }
 
       try {
-        const participant = await prisma.chatParticipant.findUnique({
-          where: {
-            threadId_userId: { threadId, userId: verifiedUserId },
-          },
-          select: { threadId: true, userId: true, leftAt: true },
-        });
+        const participant = await verifyThreadParticipant(threadId, verifiedUserId);
 
-        if (!participant || participant.leftAt) {
+        if (!participant) {
           socket.emit('error', { message: 'Unauthorized thread access' });
           if (typeof acknowledge === 'function') {
             acknowledge({ ok: false, error: 'Unauthorized thread access' });
@@ -228,7 +264,6 @@ function initSocketServer(httpServer) {
         }
 
         const messageId = randomUUID();
-        const trimmedText = text.trim();
         const nowIso = new Date().toISOString();
         let persistedDirectly = false;
         let resolvedMessageId = messageId;
@@ -339,31 +374,34 @@ function initSocketServer(httpServer) {
       }
     });
 
-    socket.on('chat:typing', async ({ threadId, isTyping } = {}) => {
-      if (!threadId) return;
+    socket.on('chat:typing', async (payload = {}) => {
+      const threadId = isNonEmptyString(payload?.threadId, 128) ? payload.threadId.trim() : '';
+      const verifiedUserId = socket.userId || socket.user?.id;
+      if (!threadId || !verifiedUserId || !consumeTypingToken()) return;
       try {
-        const verifiedUserId = socket.userId || socket.user?.id;
-        const participant = await prisma.chatParticipant.findUnique({
-          where: { threadId_userId: { threadId, userId: verifiedUserId } },
-          select: { threadId: true, userId: true, leftAt: true },
-        });
-        if (!participant || participant.leftAt) return;
+        const participant = await verifyThreadParticipant(threadId, verifiedUserId);
+        if (!participant) return;
         socket.to(threadRoom(threadId)).emit('chat:typing', {
           threadId,
           userId: verifiedUserId,
           senderUid: socket.user?.clerkUserId,
-          isTyping: Boolean(isTyping),
+          isTyping: Boolean(payload?.isTyping),
         });
       } catch (_error) {
         // Do not disclose thread membership through typing events.
       }
     });
 
-    socket.on('chat:read', async ({ threadId } = {}, acknowledge = () => {}) => {
+    socket.on('chat:read', async (payload = {}, acknowledge = () => {}) => {
       try {
+        const threadId = isNonEmptyString(payload?.threadId, 128) ? payload.threadId.trim() : '';
         const verifiedUserId = socket.userId || socket.user?.id;
         if (!threadId || !verifiedUserId) {
           if (typeof acknowledge === 'function') acknowledge({ ok: false, error: 'threadId is required' });
+          return;
+        }
+        if (!consumeReadToken()) {
+          if (typeof acknowledge === 'function') acknowledge({ ok: false, error: 'Rate limit exceeded. Please slow down.' });
           return;
         }
         await markThreadRead(threadId, verifiedUserId);
@@ -380,6 +418,147 @@ function initSocketServer(httpServer) {
         if (typeof acknowledge === 'function') {
           acknowledge({ ok: false, error: error.message });
         }
+      }
+    });
+
+    socket.on('chat:edit', async (payload = {}, acknowledge = () => {}) => {
+      try {
+        const threadId = isNonEmptyString(payload?.threadId, 128) ? payload.threadId.trim() : '';
+        const messageId = isNonEmptyString(payload?.messageId, 128) ? payload.messageId.trim() : '';
+        const rawText = payload?.text;
+        const verifiedUserId = socket.userId || socket.user?.id;
+
+        if (!threadId || !messageId || typeof rawText !== 'string' || !rawText.trim()) {
+          const errPayload = { ok: false, error: 'threadId, messageId, and text are required' };
+          socket.emit('error', { message: errPayload.error });
+          if (typeof acknowledge === 'function') acknowledge(errPayload);
+          return;
+        }
+
+        const trimmedText = rawText.trim();
+        if (trimmedText.length > MAX_CHAT_MESSAGE_LENGTH) {
+          const errPayload = {
+            ok: false,
+            error: `Message exceeds maximum length of ${MAX_CHAT_MESSAGE_LENGTH} characters`,
+          };
+          socket.emit('error', { message: errPayload.error });
+          if (typeof acknowledge === 'function') acknowledge(errPayload);
+          return;
+        }
+
+        if (!verifiedUserId) {
+          const errPayload = { ok: false, error: 'Unauthorized thread access' };
+          socket.emit('error', { message: errPayload.error });
+          if (typeof acknowledge === 'function') acknowledge(errPayload);
+          return;
+        }
+
+        if (!consumeMessageToken()) {
+          const errPayload = { ok: false, error: 'Rate limit exceeded. Please slow down.' };
+          socket.emit('error', { message: errPayload.error });
+          if (typeof acknowledge === 'function') acknowledge(errPayload);
+          return;
+        }
+
+        const participant = await verifyThreadParticipant(threadId, verifiedUserId);
+        if (!participant) {
+          const errPayload = { ok: false, error: 'Unauthorized thread access' };
+          socket.emit('error', { message: errPayload.error });
+          if (typeof acknowledge === 'function') acknowledge(errPayload);
+          return;
+        }
+
+        const message = await prisma.chatMessage.findUnique({
+          where: { id: messageId },
+        });
+        if (!message || message.threadId !== threadId || message.senderId !== verifiedUserId || message.deletedAt) {
+          const errPayload = { ok: false, error: 'Unauthorized or message not found' };
+          socket.emit('error', { message: errPayload.error });
+          if (typeof acknowledge === 'function') acknowledge(errPayload);
+          return;
+        }
+
+        await prisma.chatMessage.update({
+          where: { id: messageId },
+          data: { text: trimmedText, editedAt: new Date() },
+        });
+
+        io.to(threadRoom(threadId)).emit('message_edited', {
+          messageId,
+          text: trimmedText,
+          matchId: threadId,
+        });
+        if (typeof acknowledge === 'function') {
+          acknowledge({ ok: true, messageId, text: trimmedText });
+        }
+      } catch (error) {
+        const errPayload = { ok: false, error: error.message || 'Failed to edit message' };
+        socket.emit('error', { message: errPayload.error });
+        if (typeof acknowledge === 'function') acknowledge(errPayload);
+      }
+    });
+
+    socket.on('chat:delete', async (payload = {}, acknowledge = () => {}) => {
+      try {
+        const threadId = isNonEmptyString(payload?.threadId, 128) ? payload.threadId.trim() : '';
+        const messageId = isNonEmptyString(payload?.messageId, 128) ? payload.messageId.trim() : '';
+        const verifiedUserId = socket.userId || socket.user?.id;
+
+        if (!threadId || !messageId) {
+          const errPayload = { ok: false, error: 'threadId and messageId are required' };
+          socket.emit('error', { message: errPayload.error });
+          if (typeof acknowledge === 'function') acknowledge(errPayload);
+          return;
+        }
+
+        if (!verifiedUserId) {
+          const errPayload = { ok: false, error: 'Unauthorized thread access' };
+          socket.emit('error', { message: errPayload.error });
+          if (typeof acknowledge === 'function') acknowledge(errPayload);
+          return;
+        }
+
+        if (!consumeMessageToken()) {
+          const errPayload = { ok: false, error: 'Rate limit exceeded. Please slow down.' };
+          socket.emit('error', { message: errPayload.error });
+          if (typeof acknowledge === 'function') acknowledge(errPayload);
+          return;
+        }
+
+        const participant = await verifyThreadParticipant(threadId, verifiedUserId);
+        if (!participant) {
+          const errPayload = { ok: false, error: 'Unauthorized thread access' };
+          socket.emit('error', { message: errPayload.error });
+          if (typeof acknowledge === 'function') acknowledge(errPayload);
+          return;
+        }
+
+        const message = await prisma.chatMessage.findUnique({
+          where: { id: messageId },
+        });
+        if (!message || message.threadId !== threadId || message.senderId !== verifiedUserId || message.deletedAt) {
+          const errPayload = { ok: false, error: 'Unauthorized or message not found' };
+          socket.emit('error', { message: errPayload.error });
+          if (typeof acknowledge === 'function') acknowledge(errPayload);
+          return;
+        }
+
+        await prisma.chatMessage.update({
+          where: { id: messageId },
+          data: { deletedAt: new Date() },
+        });
+
+        io.to(threadRoom(threadId)).emit('message_deleted', {
+          messageId,
+          matchId: threadId,
+        });
+        if (typeof acknowledge === 'function') {
+          acknowledge({ ok: true, messageId });
+        }
+      } catch (error) {
+        const errPayload = { ok: false, error: error.message || 'Failed to delete message' };
+        socket.emit('error', { message: errPayload.error });
+        if (typeof acknowledge === 'function') acknowledge(errPayload);
       }
     });
 

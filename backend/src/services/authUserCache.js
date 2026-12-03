@@ -32,7 +32,10 @@ async function getCachedAuthUser(clerkUserId) {
     const value = await client.get(getCacheKey(clerkUserId));
     if (!value) return null;
     const user = JSON.parse(value);
-    return user?.clerkUserId === clerkUserId ? user : null;
+    if (!user || user.clerkUserId !== clerkUserId || user.deletedAt) {
+      return null;
+    }
+    return user;
   } catch (error) {
     console.warn('Auth user cache read skipped:', error.message);
     return null;
@@ -72,7 +75,7 @@ async function getOrLoadAuthUser(clerkUserId, loader, { bypassCache = false } = 
   const load = Promise.resolve()
     .then(loader)
     .then(async (user) => {
-      if (!bypassCache && user && (cacheEpochs.get(clerkUserId) || 0) === epoch) {
+      if (!bypassCache && user && !user.deletedAt && (cacheEpochs.get(clerkUserId) || 0) === epoch) {
         await setCachedAuthUser(clerkUserId, user);
       }
       return user;
@@ -99,11 +102,16 @@ async function invalidateAuthUserCache(...clerkUserIds) {
   const client = getRedisClient();
   if (!client) return;
 
+  const keys = ids.map(getCacheKey);
   try {
     await prepareClient(client);
-    await client.del(...ids.map(getCacheKey));
+    await client.del(...keys);
   } catch (error) {
-    console.warn('Auth user cache invalidation skipped:', error.message);
+    try {
+      await client.del(...keys);
+    } catch (_retryError) {
+      console.warn('Auth user cache invalidation skipped:', error.message);
+    }
   }
 }
 

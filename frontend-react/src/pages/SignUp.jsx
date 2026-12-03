@@ -24,6 +24,7 @@ import { queryClient, invalidateBadgeRelatedQueries } from '../config/queryClien
 import { queryKeys } from '../hooks/queryKeys';
 import { useAppContext } from '../context/AppContext';
 import { clerkAppearance } from '../config/clerkAppearance';
+import { isAllowedDomainUrl } from '../utils/urlSafety';
 
 const GithubIcon = ({ size = 24, className = '' }) => (
   <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>
@@ -89,15 +90,7 @@ const SocialLinksModal = ({ socials, onSave, onClose }) => {
   const [links, setLinks] = useState(socials);
   const [error, setError] = useState('');
 
-  const validateLink = (val, domain) => {
-    if (!val) return true;
-    try {
-      const url = new URL(val.startsWith('http') ? val : `https://${val}`);
-      return url.hostname.toLowerCase().includes(domain);
-    } catch {
-      return false;
-    }
-  };
+  const validateLink = (val, domain) => isAllowedDomainUrl(val, domain);
 
   const handleSave = () => {
     if (links.linkedin && !validateLink(links.linkedin, 'linkedin.com')) return setError('Invalid LinkedIn URL (must be a proper linkedin.com link)');

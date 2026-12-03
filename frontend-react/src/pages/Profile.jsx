@@ -17,6 +17,7 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 import { useAppContext } from '../context/AppContext';
 import { getAvatarUrl } from '../utils/avatar';
+import { getSafeMediaUrl, getSafeSocialUrl } from '../utils/urlSafety';
 import MindTokenInfoModal from '../components/MindTokenInfoModal';
 import ConsistencyGraph from '../components/ConsistencyGraph';
 
@@ -30,26 +31,7 @@ const LinkedinIcon = ({ size = 24, className = "" }) => (
 
 const cleanSocialValue = (value = '') => String(value).trim().replace(/^@+/, '');
 
-const getSocialUrl = (platform, value = '') => {
-  const raw = cleanSocialValue(value);
-  if (!raw) return '#';
-  if (/^https?:\/\//i.test(raw)) return raw;
-
-  const handle = raw
-    .replace(/^www\./i, '')
-    .replace(/^(linkedin\.com\/in\/|linkedin\.com\/pub\/|github\.com\/|leetcode\.com\/u\/|leetcode\.com\/|codeforces\.com\/profile\/|codechef\.com\/users\/)/i, '')
-    .replace(/^\/+|\/+$/g, '');
-
-  const routes = {
-    linkedin: `https://www.linkedin.com/in/${handle}`,
-    github: `https://github.com/${handle}`,
-    leetcode: `https://leetcode.com/u/${handle}`,
-    codeforces: `https://codeforces.com/profile/${handle}`,
-    codechef: `https://www.codechef.com/users/${handle}`,
-  };
-
-  return routes[platform] || raw;
-};
+const getSocialUrl = (platform, value = '') => getSafeSocialUrl(platform, value);
 
 const getSocialLabel = (value = '') => cleanSocialValue(value).replace(/^https?:\/\/(www\.)?/i, '');
 
@@ -196,7 +178,7 @@ const EditProfileModal = ({ user, skillGraph, onClose, onSave, uploadingPhoto, o
               <div className="w-24 h-24 rounded-full overflow-hidden border-4 border-[#DCFD8B] shadow-lg relative z-10">
                 <img
                   className="w-full h-full object-cover"
-                  src={(user.photoUrl && !user.photoUrl.includes('avatar.iran.liara.run')) ? user.photoUrl : getAvatarUrl(user.name, user.gender)}
+                  src={(user.photoUrl && !user.photoUrl.includes('avatar.iran.liara.run')) ? getSafeMediaUrl(user.photoUrl, getAvatarUrl(user.name, user.gender)) : getAvatarUrl(user.name, user.gender)}
                   alt={user.name}
                 />
               </div>
@@ -659,7 +641,7 @@ const Profile = () => {
                 <div className="w-20 h-20 rounded-full overflow-hidden border-[3px] border-[#DCFD8B] shadow-[0_0_20px_rgba(220,253,139,0.3)] relative z-10">
                   <img
                     className="w-full h-full object-cover"
-                    src={(user.photoUrl && !user.photoUrl.includes('avatar.iran.liara.run')) ? user.photoUrl : getAvatarUrl(user.name, user.gender)}
+                    src={(user.photoUrl && !user.photoUrl.includes('avatar.iran.liara.run')) ? getSafeMediaUrl(user.photoUrl, getAvatarUrl(user.name, user.gender)) : getAvatarUrl(user.name, user.gender)}
                     alt={user.name}
                   />
                 </div>

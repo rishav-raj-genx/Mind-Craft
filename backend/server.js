@@ -19,6 +19,7 @@ const { ipKeyGenerator } = rateLimit;
 
 // ── Middleware ────────────────────────────────────────────────────────
 const { globalErrorHandler, notFoundHandler } = require('./src/middleware/errorHandler');
+const { sanitizeErrorForLog } = require('./src/utils/logRedactor');
 const clerkWebhookRoutes = require('./src/routes/clerkWebhook');
 
 // ── Routes ───────────────────────────────────────────────────────────
@@ -47,6 +48,9 @@ const PORT = process.env.PORT || 3000;
 // ── Global middleware ────────────────────────────────────────────────
 app.use(helmet({
   contentSecurityPolicy: false, // API-only, no HTML served
+  hsts: { maxAge: 31536000, includeSubDomains: true },
+  frameguard: { action: 'deny' },
+  referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
 }));
 
 function getAllowedOrigins() {
@@ -69,7 +73,9 @@ function getAllowedOrigins() {
   }
 
   if (origins.length === 0) {
-    return ['http://localhost:5173', 'http://localhost:3000'];
+    return process.env.NODE_ENV === 'production'
+      ? []
+      : ['http://localhost:5173', 'http://localhost:3000'];
   }
 
   return origins;
@@ -137,6 +143,60 @@ const doubtCreationLimiter = rateLimit({
   },
 });
 
+const authActionLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => req.method === 'OPTIONS',
+  message: {
+    success: false,
+    error: 'Too many authentication requests, please try again later.',
+  },
+});
+
+const chatWriteLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => req.method === 'OPTIONS',
+  validate: { keyGeneratorIpFallback: false },
+  keyGenerator: (req) => req.user?.clerkUserId || req.user?.uid || req.user?.id || ipKeyGenerator(req.ip),
+  message: {
+    success: false,
+    error: 'Too many chat messages sent. Please slow down.',
+  },
+});
+
+const sessionBookingLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => req.method === 'OPTIONS',
+  validate: { keyGeneratorIpFallback: false },
+  keyGenerator: (req) => req.user?.clerkUserId || req.user?.uid || req.user?.id || ipKeyGenerator(req.ip),
+  message: {
+    success: false,
+    error: 'Too many session booking requests, please try again later.',
+  },
+});
+
+const matchActionLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => req.method === 'OPTIONS',
+  validate: { keyGeneratorIpFallback: false },
+  keyGenerator: (req) => req.user?.clerkUserId || req.user?.uid || req.user?.id || ipKeyGenerator(req.ip),
+  message: {
+    success: false,
+    error: 'Too many match actions, please try again later.',
+  },
+});
+
 app.use(globalLimiter);
 
 // Clerk signs webhook requests against the unparsed payload (mounted before express.json)
@@ -200,21 +260,37 @@ app.get('/health', async (_req, res) => {
 });
 
 // ── API routes ───────────────────────────────────────────────────────
+app.post('/api/user/register', authActionLimiter);
+app.post('/api/users/register', authActionLimiter);
+app.post('/api/user/sync', authActionLimiter);
+app.post('/api/users/sync', authActionLimiter);
+app.delete('/api/user/me', authActionLimiter);
+app.delete('/api/users/me', authActionLimiter);
 app.use('/api/user', userRoutes);
 app.use('/api/users', userRoutes);
+app.post('/api/match/request', matchActionLimiter);
+app.post('/api/matches/request', matchActionLimiter);
+app.post('/api/match/accept', matchActionLimiter);
+app.post('/api/matches/accept', matchActionLimiter);
+app.post('/api/match/decline', matchActionLimiter);
+app.post('/api/matches/decline', matchActionLimiter);
 app.use('/api/match', matchRoutes);
 app.use('/api/matches', matchRoutes);
 app.use('/api/voice-search', strictLimiter, voiceSearchRoutes);
 app.use('/api', gamificationRoutes);
 app.use('/api/gamification', gamificationRoutes);
+app.post('/api/chat/thread', chatWriteLimiter);
+app.post('/api/chat/:matchId/send', chatWriteLimiter);
 app.use('/api/chat', chatRoutes);
+app.post('/api/session/book', sessionBookingLimiter);
+app.post('/api/sessions/book', sessionBookingLimiter);
 app.use('/api/session', sessionRoutes);
 app.use('/api/sessions', sessionRoutes);
 app.post('/api/doubt', doubtCreationLimiter);
 app.post('/api/doubts', doubtCreationLimiter);
 app.use('/api/doubt', doubtRoutes);
 app.use('/api/doubts', doubtRoutes);
-app.use('/api/auth', authRoutes);
+app.use('/api/auth', authActionLimiter, authRoutes);
 
 // ── 404 + error handling ─────────────────────────────────────────────
 app.use(notFoundHandler);
@@ -258,7 +334,7 @@ async function boot() {
         console.warn('   ⚠️ Weekly Warrior audit cron failed:', cronErr.message);
       }
     },
-    { timezone: process.env.WEEKLY_AUDIT_TIMEZONE || 'UTC' },
+    { timezone: process.env.WEEKLY_AUDIT_TIMEZONE || 'Asia/Kolkata' },
   );
   console.log('   ✔ Weekly Warrior cron scheduled (Sundays 23:59)');
 
@@ -297,7 +373,7 @@ async function boot() {
       console.log('   ✔ All connections closed. Goodbye! 👋\n');
       process.exit(0);
     } catch (err) {
-      console.error('Error during shutdown:', err);
+      console.error('Error during shutdown:', sanitizeErrorForLog(err));
       process.exit(1);
     }
   };
@@ -308,9 +384,18 @@ async function boot() {
 
 if (require.main === module) {
   boot().catch((err) => {
-    console.error('Fatal boot error:', err);
+    console.error('Fatal boot error:', sanitizeErrorForLog(err));
     process.exit(1);
   });
 }
 
-module.exports = { app, httpServer, boot, doubtCreationLimiter };
+module.exports = {
+  app,
+  httpServer,
+  boot,
+  doubtCreationLimiter,
+  authActionLimiter,
+  chatWriteLimiter,
+  sessionBookingLimiter,
+  matchActionLimiter,
+};

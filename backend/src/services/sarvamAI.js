@@ -8,6 +8,7 @@
 
 const axios    = require('axios');
 const FormData = require('form-data');
+const { redactSensitiveText } = require('../utils/logRedactor');
 const {
   isTimeoutError,
   isRetryableError,
@@ -33,8 +34,18 @@ const shouldRetrySarvam = (error) => {
   return status === 408 || status === 429 || status >= 500;
 };
 
-const STT_URL  = process.env.SARVAM_STT_URL  || 'https://api.sarvam.ai/speech-to-text';
-const CHAT_URL = process.env.SARVAM_CHAT_URL || 'https://api.sarvam.ai/v1/chat/completions';
+function assertSafeServiceUrl(rawUrl, label) {
+  const parsed = new URL(rawUrl);
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  if (parsed.protocol !== 'https:' && !(process.env.NODE_ENV !== 'production' && isLoopback)) {
+    throw new Error(`${label} must use an HTTPS endpoint`);
+  }
+  return parsed.toString();
+}
+
+const STT_URL  = assertSafeServiceUrl(process.env.SARVAM_STT_URL  || 'https://api.sarvam.ai/speech-to-text', 'SARVAM_STT_URL');
+const CHAT_URL = assertSafeServiceUrl(process.env.SARVAM_CHAT_URL || 'https://api.sarvam.ai/v1/chat/completions', 'SARVAM_CHAT_URL');
 const API_KEY  = process.env.SARVAM_API_KEY  || '';
 const getApiKey = () => process.env.SARVAM_API_KEY || API_KEY || '';
 const MAX_AUDIO_BYTES = Number(process.env.SARVAM_MAX_AUDIO_BYTES || 10 * 1024 * 1024);
@@ -621,7 +632,8 @@ async function generateStudyHint(doubt, options = {}) {
       const status = err.response.status;
       const body = err.response.data;
 
-      console.error(`❌ Sarvam AI chat API error (${status}):`, body);
+      const upstreamMsg = redactSensitiveText(body?.message || body?.error || 'Unknown error');
+      console.error(`❌ Sarvam AI chat API error (${status}):`, upstreamMsg);
 
       if (process.env.SARVAM_HINT_FALLBACK !== 'false') {
         return {
@@ -629,14 +641,14 @@ async function generateStudyHint(doubt, options = {}) {
           model,
           usage: null,
           fallback: true,
-          warning: `Sarvam AI study hint failed: ${body?.message || body?.error || 'Unknown error'}`,
+          warning: `Sarvam AI study hint failed: ${upstreamMsg}`,
         };
       }
 
-      throw Object.assign(new Error(`Sarvam AI study hint failed: ${body?.message || body?.error || 'Unknown error'}`), { statusCode: status >= 500 ? 503 : 400 });
+      throw Object.assign(new Error(`Sarvam AI study hint failed: ${upstreamMsg}`), { statusCode: status >= 500 ? 503 : 400 });
     }
 
-    console.error('❌ Sarvam AI chat network error:', err.message);
+    console.error('❌ Sarvam AI chat network error:', redactSensitiveText(err.message));
     if (process.env.SARVAM_HINT_FALLBACK !== 'false') {
       return {
         hint: createFallbackStudyHint({ title, content, tag }),

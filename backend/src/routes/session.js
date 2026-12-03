@@ -13,9 +13,12 @@ const { getPagination } = require('../utils/pagination');
 const { broadcastToGlobal } = require('../services/chatService');
 
 const DEFAULT_SESSION_DURATION_MS = 60 * 60 * 1000;
+const VALID_SESSION_STATUSES = new Set(['PENDING', 'UPCOMING', 'COMPLETED', 'CANCELLED', 'REJECTED']);
 
 function normalizeSession(s, currentUserId) {
   const isTeacher = s.teacherId === currentUserId;
+  const isParticipant = isTeacher || s.learnerId === currentUserId;
+  const isAcceptedSession = s.status === 'UPCOMING' || s.status === 'ACCEPTED';
   const peer = isTeacher ? s.learner : s.teacher;
   const scheduledTime = s.scheduledFor ? new Date(s.scheduledFor).getTime() : Date.now();
   const duration = Number(s.duration) || 60;
@@ -45,7 +48,7 @@ function normalizeSession(s, currentUserId) {
     duration,
     endTime: scheduledTime + duration * 60000,
     mode: s.mode === 'IN_PERSON' ? 'In-Person' : 'Online',
-    meetLink: getSessionMeetLink(s),
+    meetLink: isParticipant && isAcceptedSession ? getSessionMeetLink(s) : '',
     location: '',
     notes: '',
     status: s.status,
@@ -97,7 +100,7 @@ async function findOverlappingSession({ teacherId, learnerId, start, end, exclud
   return candidate;
 }
 
-router.get('/auth/google', (_req, res) => {
+router.get('/auth/google', requireAuth, (_req, res) => {
   try {
     res.json({ success: true, data: { authUrl: getAuthUrl() } });
   } catch (_err) {
@@ -134,12 +137,20 @@ router.post('/book', requireAuth, [
       return res.status(400).json({ success: false, error: 'Cannot book a tutoring session with yourself' });
     }
 
-    const learnerParam = req.body.learnerUid || req.body.learnerId || req.user.clerkUserId;
-    const learner = learnerParam === req.user.clerkUserId || learnerParam === req.user.id
-      ? req.user
-      : await resolveUser(learnerParam);
+    const requestedLearner = req.body.learnerUid || req.body.learnerId;
+    if (
+      requestedLearner &&
+      requestedLearner !== req.user.clerkUserId &&
+      requestedLearner !== req.user.id
+    ) {
+      return res.status(403).json({
+        success: false,
+        error: 'Cannot book a tutoring session on behalf of another learner',
+      });
+    }
 
-    if (!learner) {
+    const learner = req.user;
+    if (!learner || !learner.id) {
       return res.status(404).json({ success: false, error: 'Teacher or Learner not found' });
     }
 
@@ -178,6 +189,29 @@ router.post('/book', requireAuth, [
 
     const durationMins = Math.max(15, Math.min(240, Math.round((end.getTime() - start.getTime()) / 60000)));
     const { matchId, skill, mode } = req.body;
+
+    if (typeof prisma.chatThread?.findUnique === 'function') {
+      const existingThread = await prisma.chatThread.findUnique({
+        where: { id: matchId },
+        select: {
+          id: true,
+          participants: {
+            where: { leftAt: null },
+            select: { userId: true },
+          },
+        },
+      }).catch(() => null);
+
+      if (existingThread) {
+        const memberIds = new Set((existingThread.participants || []).map((p) => p.userId));
+        if (!memberIds.has(learner.id) || !memberIds.has(teacher.id)) {
+          return res.status(403).json({
+            success: false,
+            error: 'Unauthorized thread access for session booking',
+          });
+        }
+      }
+    }
 
     // Atomically check availability overlap and create the session inside a serializable transaction
     let txResult;
@@ -280,7 +314,10 @@ const handleGetUserSessions = async (req, res, next) => {
       });
     }
 
-    const statusFilter = status ? status.toUpperCase() : undefined;
+    const statusFilter = status ? String(status).trim().toUpperCase() : undefined;
+    if (statusFilter && !VALID_SESSION_STATUSES.has(statusFilter)) {
+      return res.status(400).json({ success: false, error: 'Invalid session status filter' });
+    }
 
     const rawSessions = await prisma.tutoringSession.findMany({
       where: {
@@ -342,7 +379,7 @@ router.patch('/:sessionId/accept', requireAuth, async (req, res, next) => {
       return res.status(409).json({ success: false, error: 'Session was already accepted or modified' });
     }
 
-    const meetLink = getSessionMeetLink({ ...session, id: sessionId });
+    const meetLink = getSessionMeetLink({ ...session, id: sessionId, status: 'UPCOMING' });
 
     broadcastToGlobal(session.learner.clerkUserId, {
       type: 'global_notification',
@@ -748,6 +785,13 @@ router.get('/:sessionId/ics', requireAuth, async (req, res, next) => {
       return res.status(403).json({ success: false, error: 'Not a participant in this session' });
     }
 
+    if (!['UPCOMING', 'ACCEPTED'].includes(session.status)) {
+      return res.status(409).json({
+        success: false,
+        error: 'Calendar export and meeting link are only available for accepted upcoming sessions',
+      });
+    }
+
     const isTeacher = session.teacher.clerkUserId === req.user.clerkUserId || session.teacherId === req.user.id;
     const peer = isTeacher ? session.learner : session.teacher;
 
@@ -776,6 +820,13 @@ const handleExportCalendar = async (req, res, next) => {
     if (![session.teacher.clerkUserId, session.learner.clerkUserId].includes(req.user.clerkUserId) &&
       ![session.teacherId, session.learnerId].includes(req.user.id)) {
       return res.status(403).json({ success: false, error: 'Not a participant in this session' });
+    }
+
+    if (!['UPCOMING', 'ACCEPTED'].includes(session.status)) {
+      return res.status(409).json({
+        success: false,
+        error: 'Calendar export and meeting link are only available for accepted upcoming sessions',
+      });
     }
 
     const isTeacher = session.teacher.clerkUserId === req.user.clerkUserId || session.teacherId === req.user.id;

@@ -7,6 +7,7 @@
 
 const { prisma } = require('../config/prisma');
 const { resolveUser } = require('../utils/userResolver');
+const { toIstDateString, getIstDayOfWeek } = require('../utils/istDate');
 
 const BADGE_MILESTONES = [
   { days: 3,   name: 'Spark Starter',    emoji: '🌱', icon: 'Sprout',    level: 1, freezeReward: 1 },
@@ -17,10 +18,8 @@ const BADGE_MILESTONES = [
   { days: 100, name: 'Century Legend',   emoji: '👑', icon: 'Crown',     level: 6, freezeReward: 2 },
 ];
 
-function toDateString(date) {
-  const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
-  const istDate = new Date(date.getTime() + IST_OFFSET_MS);
-  return istDate.toISOString().split('T')[0];
+function toDateString(date = new Date()) {
+  return toIstDateString(date);
 }
 
 async function recordCheckIn(uid) {
@@ -224,11 +223,11 @@ function computeBadges(currentStreak, longestStreak, totalActiveDays) {
 function buildConsistencyGrid(activeDateSet, now) {
   const grid = [];
   const totalCells = 35;
+  const nowMs = now.getTime();
   for (let i = totalCells - 1; i >= 0; i--) {
-    const d = new Date(now);
-    d.setDate(d.getDate() - i);
+    const d = new Date(nowMs - i * 86400000);
     const dateStr = toDateString(d);
-    const dayOfWeek = d.getDay();
+    const dayOfWeek = getIstDayOfWeek(d);
     const weekIndex = Math.floor((totalCells - 1 - i) / 7);
     grid.push({ date: dateStr, active: activeDateSet.has(dateStr), dayOfWeek, weekIndex });
   }
@@ -237,9 +236,9 @@ function buildConsistencyGrid(activeDateSet, now) {
 
 function getLast35ActiveDates(activeDateSet, now) {
   const result = [];
+  const nowMs = now.getTime();
   for (let i = 34; i >= 0; i--) {
-    const d = new Date(now);
-    d.setDate(d.getDate() - i);
+    const d = new Date(nowMs - i * 86400000);
     const dateStr = toDateString(d);
     if (activeDateSet.has(dateStr)) {
       result.push(dateStr);

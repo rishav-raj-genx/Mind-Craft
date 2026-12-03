@@ -7,6 +7,7 @@
 const { prisma } = require('../config/prisma');
 const { v4: uuidv4 } = require('uuid');
 const { resolveUser } = require('../utils/userResolver');
+const { toIstDateString } = require('../utils/istDate');
 const {
   TOKENS_FORUM_ANSWER,
   TOKENS_SESSION_COMPLETE,
@@ -73,7 +74,7 @@ async function awardTokens(uid, amount, reason, meta = {}) {
         select: { mindTokens: true },
       });
 
-      const dateStr = new Date().toISOString().slice(0, 10);
+      const dateStr = toIstDateString(new Date());
       const activityDate = new Date(`${dateStr}T00:00:00.000Z`);
 
       const existingActivity = await tx.activityDay.findUnique({
@@ -261,8 +262,8 @@ async function awardStreakBonus(uid, streakDays, key = null) {
   const milestone = milestones.find((m) => streakDays === m.days);
   if (!milestone) return null;
 
-  const todayUTC = new Date().toISOString().slice(0, 10);
-  const idempotencyKey = key || `streak_${streakDays}_${todayUTC}`;
+  const todayIST = toIstDateString(new Date());
+  const idempotencyKey = key || `streak_${streakDays}_${todayIST}`;
 
   return awardTokens(uid, milestone.tokens, milestone.label, {
     streakDays,

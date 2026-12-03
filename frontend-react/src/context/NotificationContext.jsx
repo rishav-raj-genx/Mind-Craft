@@ -64,14 +64,14 @@ export const NotificationProvider = ({ children }) => {
     pathRef.current = location.pathname;
   }, [location.pathname]);
 
-  const activeThreads = currentUser ? threads : [];
+  const activeThreads = shouldConnect ? threads : [];
   const activeUnreadCounts = useMemo(
-    () => (currentUser ? unreadCounts : {}),
-    [currentUser, unreadCounts],
+    () => (shouldConnect ? unreadCounts : {}),
+    [shouldConnect, unreadCounts],
   );
   const activeNotifications = useMemo(
-    () => (currentUser ? notifications : []),
-    [currentUser, notifications],
+    () => (shouldConnect ? notifications : []),
+    [shouldConnect, notifications],
   );
 
   const unreadChatCount = useMemo(

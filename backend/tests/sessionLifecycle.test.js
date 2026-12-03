@@ -287,7 +287,8 @@ describe('Session Lifecycle, Overlap, Reschedule, Calendar & Mutual Rating', () 
       });
 
     expect(adjacentRes.status).toBe(201);
-    expect(adjacentRes.body.data.meetLink).toMatch(/^https:\/\/meet\.jit\.si\/MindCraft-/);
+    expect(adjacentRes.body.data.status).toBe('PENDING');
+    expect(adjacentRes.body.data.meetLink).toBe('');
   });
 
   it('reschedules pending/upcoming sessions via PATCH /api/session/:id/reschedule and enforces overlap', async () => {
@@ -414,9 +415,11 @@ describe('Session Lifecycle, Overlap, Reschedule, Calendar & Mutual Rating', () 
       .send({});
 
     expect(res.status).toBe(200);
+    expect(res.body.data.meetLink).toMatch(/^https:\/\/meet\.jit\.si\/MindCraft-[a-f0-9]{32}$/);
+    expect(res.body.data.meetLink).not.toContain('sess-cal-1');
     expect(res.body.data.htmlLink).toContain('https://calendar.google.com/calendar/render?');
     expect(res.body.data.htmlLink).toContain('action=TEMPLATE');
-    expect(res.body.data.htmlLink).toContain(encodeURIComponent('https://meet.jit.si/MindCraft-sess-cal-1'));
+    expect(res.body.data.htmlLink).toContain(encodeURIComponent(res.body.data.meetLink));
     expect(res.body.data.htmlLink).toContain(encodeURIComponent('tutor@mindcraft.edu'));
   });
 

@@ -7,6 +7,7 @@
  */
 
 const { validationResult } = require('express-validator');
+const { redactSensitiveText, sanitizeErrorForLog } = require('../utils/logRedactor');
 
 /**
  * Formats express-validator errors into a clean array.
@@ -20,13 +21,14 @@ function formatValidationErrors(req) {
   const result = validationResult(req);
   if (result.isEmpty()) return null;
 
+  const isProd = process.env.NODE_ENV === 'production';
   return {
     success: false,
     error: 'Validation failed',
     details: result.array().map((e) => ({
       field:   e.path,
       message: e.msg,
-      value:   e.value,
+      ...(isProd ? {} : { value: e.value }),
     })),
   };
 }
@@ -37,19 +39,23 @@ function formatValidationErrors(req) {
  */
 // eslint-disable-next-line no-unused-vars
 function globalErrorHandler(err, _req, res, _next) {
+  const isProd = process.env.NODE_ENV === 'production';
+
   if (typeof err.code === 'string' && err.code.startsWith('P')) {
-    console.error('[Prisma error diagnostics]', {
-      code: err.code,
-      meta: err.meta || null,
-      message: err.message,
-    });
+    console.error('[Prisma error diagnostics]', isProd
+      ? { code: err.code }
+      : {
+          code: err.code,
+          meta: err.meta || null,
+          message: redactSensitiveText(err.message),
+        });
   }
 
-  // Log the full error in non-production environments
-  if (process.env.NODE_ENV !== 'production') {
+  // Log the full error in non-production environments; strictly scrub in production
+  if (!isProd) {
     console.error('❌ Unhandled error:', err);
   } else {
-    console.error('❌ Error:', err.message);
+    console.error('❌ Error:', sanitizeErrorForLog(err));
   }
 
   // CORS rejection error
@@ -138,7 +144,7 @@ function globalErrorHandler(err, _req, res, _next) {
       return res.status(404).json({
         success: false,
         code: err.code,
-        error: err.meta?.cause ? `Record not found: ${err.meta.cause}` : 'Record not found.',
+        error: !isProd && err.meta?.cause ? `Record not found: ${err.meta.cause}` : 'Record not found.',
       });
     }
     if (err.code === 'P2034') {

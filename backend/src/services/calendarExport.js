@@ -5,7 +5,33 @@
  * and standard RFC 5545 .ics calendars.
  */
 
+const crypto = require('node:crypto');
 const { google } = require('googleapis');
+
+const EPHEMERAL_ROOM_SECRET = crypto.randomBytes(32).toString('hex');
+
+function getMeetRoomSecret() {
+  const configured = process.env.MEET_ROOM_SECRET || process.env.CLERK_SECRET_KEY;
+  if (configured) return configured;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('MEET_ROOM_SECRET or CLERK_SECRET_KEY is required in production');
+  }
+  return EPHEMERAL_ROOM_SECRET;
+}
+
+function generateSessionRoomSecret(session = {}) {
+  if (typeof session.meetRoomToken === 'string' && /^[a-f0-9]{24,64}$/i.test(session.meetRoomToken.trim())) {
+    return session.meetRoomToken.trim();
+  }
+  const sessionId = String(session.sessionId || session.id || 'room');
+  const teacherId = String(session.teacherId || session.teacherUid || '');
+  const learnerId = String(session.learnerId || session.learnerUid || '');
+  return crypto
+    .createHmac('sha256', getMeetRoomSecret())
+    .update(`mindcraft-jitsi-v1:${sessionId}:${teacherId}:${learnerId}`)
+    .digest('hex')
+    .slice(0, 32);
+}
 
 /**
  * Creates an OAuth2 client with the application's credentials.
@@ -46,14 +72,20 @@ async function exchangeCodeForTokens(code) {
 }
 
 /**
- * Returns the deterministic Jitsi Meet link for online sessions, or '' for in-person.
+ * Returns the unguessable HMAC-derived Jitsi Meet link for accepted online sessions, or '' otherwise.
  * @param {object} session
  * @returns {string}
  */
-function getSessionMeetLink(session) {
-  const sessionId = session.sessionId || session.id || 'room';
+function getSessionMeetLink(session = {}) {
   const isInPerson = session.mode === 'In-Person' || session.mode === 'IN_PERSON';
-  return isInPerson ? '' : `https://meet.jit.si/MindCraft-${sessionId}`;
+  if (isInPerson) return '';
+  if (session.status !== undefined && session.status !== null) {
+    const normalizedStatus = String(session.status).toUpperCase();
+    if (normalizedStatus !== 'UPCOMING' && normalizedStatus !== 'ACCEPTED') {
+      return '';
+    }
+  }
+  return `https://meet.jit.si/MindCraft-${generateSessionRoomSecret(session)}`;
 }
 
 /**
@@ -255,6 +287,29 @@ function buildDescription(session, peerName) {
   return lines.join('\n');
 }
 
+function sanitizeIcsSingleLine(value, fallback = '') {
+  const raw = value === undefined || value === null ? fallback : String(value);
+  return raw
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\\/g, '\\\\')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .trim();
+}
+
+function sanitizeIcsDescription(value) {
+  return String(value ?? '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\r\n|\r|\n/g, '\\n')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,');
+}
+
+function sanitizeIcsUid(value, fallback) {
+  const raw = String(value || fallback || '').replace(/[^a-zA-Z0-9._-]/g, '');
+  return raw || fallback;
+}
+
 /**
  * Generates an RFC 5545 compliant .ics calendar string.
  * Strictly uses CRLF (\r\n) line terminators.
@@ -276,14 +331,30 @@ function generateIcsCalendar(session, peerName = 'Peer') {
   const endDate = session.endTime ? new Date(session.endTime) : new Date(startDate.getTime() + durationMins * 60 * 1000);
   const now = new Date();
 
-  const uid = session.sessionId || session.id || `session-${Date.now()}`;
-  const skill = session.skill || session.title || 'General';
-  const summary = `MindCraft Tutoring: ${skill} with ${peerName}`;
-  const meetLink = session.meetLink || `https://meet.jit.si/MindCraft-${uid}`;
-  const location = (session.mode === 'In-Person' || session.mode === 'IN_PERSON')
-    ? (session.location || 'In-Person')
+  const uid = sanitizeIcsUid(session.sessionId || session.id, `session-${Date.now()}`);
+  const safeSkill = sanitizeIcsSingleLine(session.skill || session.title, 'General');
+  const safePeerName = sanitizeIcsSingleLine(peerName, 'Peer');
+  const summary = `MindCraft Tutoring: ${safeSkill} with ${safePeerName}`;
+  const isInPerson = session.mode === 'In-Person' || session.mode === 'IN_PERSON';
+  const computedMeetLink = getSessionMeetLink(session);
+  const rawMeetLink = isInPerson
+    ? ''
+    : (session.meetLink && /^https:\/\//i.test(String(session.meetLink).trim())
+      ? String(session.meetLink).trim()
+      : computedMeetLink);
+  const meetLink = rawMeetLink ? sanitizeIcsSingleLine(rawMeetLink, computedMeetLink) : '';
+  const location = isInPerson
+    ? sanitizeIcsSingleLine(session.location, 'In-Person')
     : meetLink;
-  const description = `MindCraft Tutoring Session\\nSkill: ${skill}\\nPeer: ${peerName}\\nJoin Link: ${meetLink}`;
+  const descriptionLines = [
+    'MindCraft Tutoring Session',
+    `Skill: ${String(session.skill || session.title || 'General').replace(/[\r\n]+/g, ' ')}`,
+    `Peer: ${String(peerName || 'Peer').replace(/[\r\n]+/g, ' ')}`,
+  ];
+  if (rawMeetLink) {
+    descriptionLines.push(`Join Link: ${rawMeetLink.replace(/[\r\n]+/g, ' ')}`);
+  }
+  const description = sanitizeIcsDescription(descriptionLines.join('\n'));
 
   const lines = [
     'BEGIN:VCALENDAR',
@@ -296,9 +367,9 @@ function generateIcsCalendar(session, peerName = 'Peer') {
     `DTSTAMP:${formatIcsDate(now)}`,
     `DTSTART:${formatIcsDate(startDate)}`,
     `DTEND:${formatIcsDate(endDate)}`,
-    `SUMMARY:${summary.replace(/\r?\n/g, ' ')}`,
+    `SUMMARY:${summary}`,
     `DESCRIPTION:${description}`,
-    `LOCATION:${location.replace(/\r?\n/g, ' ')}`,
+    `LOCATION:${location}`,
     'STATUS:CONFIRMED',
     'END:VEVENT',
     'END:VCALENDAR',
@@ -311,6 +382,7 @@ module.exports = {
   createOAuth2Client,
   getAuthUrl,
   exchangeCodeForTokens,
+  generateSessionRoomSecret,
   getSessionMeetLink,
   generateCalendarDeepLink,
   exportSessionToCalendar,

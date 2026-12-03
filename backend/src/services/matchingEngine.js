@@ -5,10 +5,17 @@ const { getCachedFeed, setCachedFeed } = require('./matchingCache');
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 50;
+const MAX_OFFSET = 10000;
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function clampLimit(value) {
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) ? Math.min(Math.max(parsed, 1), MAX_LIMIT) : DEFAULT_LIMIT;
+}
+
+function clampOffset(value) {
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) ? Math.min(Math.max(parsed, 0), MAX_OFFSET) : 0;
 }
 
 function normalizeMatch(row) {
@@ -17,7 +24,6 @@ function normalizeMatch(row) {
       id: row.id,
       uid: row.clerkUserId,
       name: row.name,
-      email: row.email,
       photoUrl: row.photoUrl,
       createdAt: row.createdAt,
       collegeId: row.collegeId,
@@ -27,8 +33,6 @@ function normalizeMatch(row) {
       year: row.year,
       averageRating: Number(row.averageRating || 0),
       totalSessions: Number(row.totalSessions || 0),
-      latitude: row.latitude === null ? null : Number(row.latitude),
-      longitude: row.longitude === null ? null : Number(row.longitude),
     },
     sharedSkills: row.sharedSkills || [],
     sharedSkillCount: Number(row.sharedSkillCount || 0),
@@ -52,7 +56,7 @@ function decodeCursor(cursor) {
   if (!cursor) return null;
   try {
     const value = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
-    if (!value.id || !Number.isFinite(Number(value.score))) return null;
+    if (!value.id || !UUID_REGEX.test(String(value.id)) || !Number.isFinite(Number(value.score))) return null;
     return value;
   } catch (_error) {
     return null;
@@ -96,15 +100,12 @@ async function findAnyMatches(uid, limit = DEFAULT_LIMIT, offset = 0) {
       id: true,
       clerkUserId: true,
       name: true,
-      email: true,
       photoUrl: true,
       collegeId: true,
       departmentId: true,
       year: true,
       averageRating: true,
       totalSessions: true,
-      latitude: true,
-      longitude: true,
     },
   });
 
@@ -135,7 +136,7 @@ async function getUserSkillGraph(uid) {
 
 async function queryMatches(uid, options = {}) {
   const limit = clampLimit(options.limit);
-  const offset = Math.max(Number(options.offset) || 0, 0);
+  const offset = clampOffset(options.offset);
   const skillFilter = typeof options.skillFilter === 'string' && options.skillFilter.trim()
     ? options.skillFilter.trim().toLowerCase()
     : null;
@@ -265,7 +266,6 @@ async function queryMatches(uid, options = {}) {
       SELECT
         u.id,
         u."clerkUserId",
-        u.email,
         u.name,
         u."photoUrl",
         u."createdAt" AS created_at,
@@ -276,8 +276,6 @@ async function queryMatches(uid, options = {}) {
         u.year,
         u."averageRating"::numeric AS average_rating,
         u."totalSessions" AS total_sessions,
-        u.latitude,
-        u.longitude,
         grouped.shared_skills,
         grouped.shared_skill_count,
         (requester.college_id IS NOT NULL AND u."collegeId" = requester.college_id) AS same_college,
@@ -332,7 +330,6 @@ async function queryMatches(uid, options = {}) {
     SELECT
       id,
       "clerkUserId" AS "clerkUserId",
-      email,
       name,
       "photoUrl" AS "photoUrl",
       created_at AS "createdAt",
@@ -343,8 +340,6 @@ async function queryMatches(uid, options = {}) {
       year,
       average_rating AS "averageRating",
       total_sessions AS "totalSessions",
-      latitude,
-      longitude,
       shared_skills AS "sharedSkills",
       shared_skill_count AS "sharedSkillCount",
       same_college AS "sameCollege",

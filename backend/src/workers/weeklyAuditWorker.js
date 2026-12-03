@@ -1,9 +1,10 @@
 require('dotenv').config();
-process.env.TZ = process.env.WEEKLY_AUDIT_TIMEZONE || process.env.TZ || 'UTC';
+process.env.TZ = process.env.WEEKLY_AUDIT_TIMEZONE || process.env.TZ || 'Asia/Kolkata';
 
 const { Worker } = require('bullmq');
 const { prisma, disconnectPrisma } = require('../config/prisma');
 const { getRedisClients, closeRedis } = require('../config/redis');
+const { sanitizeErrorForLog } = require('../utils/logRedactor');
 const { awardWeeklyReward } = require('../services/weeklyWarriorService');
 const { getAuditWeekDates } = require('../services/prismaStreakService');
 const { scheduleWeeklyAudit, QUEUE_NAME } = require('../queues/weeklyAuditQueue');
@@ -89,7 +90,7 @@ async function start() {
     concurrency: Number(process.env.WEEKLY_AUDIT_CONCURRENCY || 1),
   });
   worker.on('completed', job => console.log(`[weeklyAudit] completed job ${job.id}`));
-  worker.on('failed', (job, error) => console.error(`[weeklyAudit] failed job ${job?.id}:`, error));
+  worker.on('failed', (job, error) => console.error(`[weeklyAudit] failed job ${job?.id}:`, sanitizeErrorForLog(error)));
   if (process.argv.includes('--scheduler')) await scheduleWeeklyAudit();
 
   const shutdown = async () => {
@@ -103,7 +104,7 @@ async function start() {
 }
 
 if (require.main === module) start().catch(error => {
-  console.error('[weeklyAudit] startup failed:', error);
+  console.error('[weeklyAudit] startup failed:', sanitizeErrorForLog(error));
   process.exit(1);
 });
 

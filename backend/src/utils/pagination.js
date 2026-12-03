@@ -1,5 +1,6 @@
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 20;
+const MAX_OFFSET = 10000;
 
 function toPositiveInt(value, fallback) {
   const parsed = Number.parseInt(value, 10);
@@ -8,7 +9,7 @@ function toPositiveInt(value, fallback) {
 
 function getPagination(query = {}) {
   const requestedLimit = toPositiveInt(query.limit, DEFAULT_LIMIT);
-  const offset = toPositiveInt(query.offset ?? query.skip, 0);
+  const offset = Math.min(toPositiveInt(query.offset ?? query.skip, 0), MAX_OFFSET);
 
   return {
     limit: Math.min(requestedLimit || DEFAULT_LIMIT, MAX_LIMIT),
