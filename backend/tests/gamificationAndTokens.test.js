@@ -7,6 +7,8 @@ jest.mock('../src/config/prisma', () => {
   };
   const mockTx = {
     user: {
+      findFirst: jest.fn(),
+      create: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn(),
       findUnique: jest.fn(),
@@ -25,6 +27,7 @@ jest.mock('../src/config/prisma', () => {
       user: {
         findFirst: jest.fn(),
         findUnique: jest.fn(),
+        create: jest.fn(),
         update: jest.fn(),
         updateMany: jest.fn(),
       },
@@ -66,6 +69,15 @@ jest.mock('../src/middleware/auth', () => ({
     req.user = {
       id: '00000000-0000-0000-0000-000000000001',
       clerkUserId: 'clerk-user-1',
+      email: 'user1@mirai.edu',
+    };
+    next();
+  },
+  requireClerkAuth: (req, _res, next) => {
+    req.user = {
+      id: '00000000-0000-0000-0000-000000000001',
+      clerkUserId: 'clerk-user-1',
+      email: 'user1@mirai.edu',
     };
     next();
   },
@@ -73,6 +85,7 @@ jest.mock('../src/middleware/auth', () => ({
     req.user = {
       id: '00000000-0000-0000-0000-000000000001',
       clerkUserId: 'clerk-user-1',
+      email: 'user1@mirai.edu',
     };
     next();
   },
@@ -82,6 +95,14 @@ jest.mock('../src/services/chatService', () => ({
   broadcastToGlobal: jest.fn(),
 }));
 
+jest.mock('../src/services/matchingCache', () => ({
+  invalidateMatchingFeeds: jest.fn().mockResolvedValue(),
+}));
+
+jest.mock('../src/services/authUserCache', () => ({
+  invalidateAuthUserCache: jest.fn().mockResolvedValue(),
+}));
+
 const express = require('express');
 const request = require('supertest');
 const { prisma } = require('../src/config/prisma');
@@ -89,6 +110,8 @@ const tokenEconomy = require('../src/services/tokenEconomy');
 const streakService = require('../src/services/streakService');
 const gamificationRouter = require('../src/routes/gamification');
 const sessionRouter = require('../src/routes/session');
+const userRouter = require('../src/routes/user');
+const { getIstDateKey } = require('../src/utils/istDate');
 
 describe('Token Economy & Gamification Security', () => {
   let app;
@@ -99,6 +122,7 @@ describe('Token Economy & Gamification Security', () => {
     app.use(express.json());
     app.use('/api', gamificationRouter);
     app.use('/api/session', sessionRouter);
+    app.use('/api/user', userRouter);
   });
 
   describe('tokenEconomy service', () => {
@@ -508,6 +532,178 @@ describe('Token Economy & Gamification Security', () => {
       const res = await request(app).post('/api/session/session-past/complete');
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
+    });
+  });
+
+  describe('IST Midnight & Early-Morning Regression (2:30 AM IST / 2026-12-02T21:00:00Z)', () => {
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('getIstDateKey returns 2026-12-03 at 2026-12-02T21:00:00Z (2:30 AM IST)', () => {
+      jest.useFakeTimers({
+        doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+      });
+      jest.setSystemTime(new Date('2026-12-02T21:00:00.000Z'));
+
+      expect(getIstDateKey()).toBe('2026-12-03');
+    });
+
+    it('new user registering + checking in at 2026-12-02T21:00:00Z gets strictly 1 Active Day (2026-12-03) and currentStreak === 1', async () => {
+      jest.useFakeTimers({
+        doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+      });
+      jest.setSystemTime(new Date('2026-12-02T21:00:00.000Z'));
+
+      const activityStore = new Map();
+      let storedUser = null;
+
+      const upsertActivity = async ({ where, create }) => {
+        const key = `${where.userId_activityDate.userId}:${where.userId_activityDate.activityDate.toISOString()}`;
+        const existing = activityStore.get(key);
+        const nextTypes = Array.from(new Set([...(existing?.activityTypes || []), ...(create.activityTypes || [])]));
+        const record = {
+          userId: create.userId,
+          activityDate: create.activityDate,
+          activityTypes: nextTypes,
+        };
+        activityStore.set(key, record);
+        return record;
+      };
+
+      const findUniqueActivity = async ({ where }) => {
+        const key = `${where.userId_activityDate.userId}:${where.userId_activityDate.activityDate.toISOString()}`;
+        return activityStore.get(key) || null;
+      };
+
+      prisma._mockTx.user.findFirst.mockImplementation(async () => storedUser);
+      prisma._mockTx.user.create.mockImplementation(async ({ data }) => {
+        storedUser = {
+          id: '00000000-0000-0000-0000-000000000001',
+          mindTokens: 0,
+          averageRating: 0,
+          totalSessions: 0,
+          deletedAt: null,
+          ...data,
+        };
+        return storedUser;
+      });
+      prisma._mockTx.user.findUnique.mockImplementation(async () => storedUser);
+      prisma._mockTx.user.update.mockImplementation(async ({ data }) => {
+        storedUser = {
+          ...storedUser,
+          ...(data.mindTokens?.increment ? { mindTokens: (storedUser.mindTokens || 0) + data.mindTokens.increment } : data),
+        };
+        return storedUser;
+      });
+      prisma._mockTx.tokenTransaction.create.mockResolvedValue({ id: 'tx-reg-checkin' });
+      prisma._mockTx.activityDay.findUnique.mockImplementation(findUniqueActivity);
+      prisma._mockTx.activityDay.upsert.mockImplementation(upsertActivity);
+
+      prisma.user.findFirst.mockImplementation(async () => storedUser);
+      prisma.user.findUnique.mockImplementation(async () => storedUser);
+      prisma.user.update.mockImplementation(async ({ data }) => {
+        storedUser = { ...storedUser, ...data };
+        return storedUser;
+      });
+      prisma.activityDay.findUnique.mockImplementation(findUniqueActivity);
+      prisma.activityDay.upsert.mockImplementation(upsertActivity);
+      prisma.activityDay.findMany.mockImplementation(async () => Array.from(activityStore.values()));
+      prisma.tokenTransaction.findFirst.mockResolvedValue(null);
+      prisma.tutoringSession.findMany.mockResolvedValue([]);
+      prisma.doubtAnswer.count.mockResolvedValue(0);
+      prisma.userBadge.findMany.mockResolvedValue([]);
+      prisma.badge.upsert.mockImplementation(async ({ create }) => create);
+      prisma.userBadge.upsert.mockResolvedValue({});
+
+      const regRes = await request(app)
+        .post('/api/user/register')
+        .send({ name: 'Midnight User' });
+
+      expect(regRes.status).toBe(200);
+      expect(regRes.body.registered).toBe(true);
+      expect(activityStore.size).toBe(1);
+
+      const checkinRes = await request(app).post('/api/streak/checkin');
+      expect(checkinRes.status).toBe(200);
+      expect(checkinRes.body.success).toBe(true);
+      expect(checkinRes.body.data.alreadyCheckedIn).toBe(true);
+      expect(checkinRes.body.data.activeDates).toEqual(['2026-12-03']);
+      expect(checkinRes.body.data.totalActiveDays).toBe(1);
+      expect(checkinRes.body.data.currentStreak).toBe(1);
+      expect(activityStore.size).toBe(1);
+    });
+
+    it('existing user with last activity on 2026-12-02 increments streak from 1 to 2 at 2026-12-02T21:00:00Z', async () => {
+      jest.useFakeTimers({
+        doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+      });
+      jest.setSystemTime(new Date('2026-12-02T21:00:00.000Z'));
+
+      const userId = '00000000-0000-0000-0000-000000000001';
+      const activityStore = new Map([
+        [
+          `${userId}:2026-12-02T00:00:00.000Z`,
+          {
+            userId,
+            activityDate: new Date('2026-12-02T00:00:00.000Z'),
+            activityTypes: ['app_open'],
+          },
+        ],
+      ]);
+
+      const userRecord = {
+        id: userId,
+        clerkUserId: 'clerk-user-1',
+        profileComplete: true,
+        currentStreak: 1,
+        longestStreak: 1,
+        totalActiveDays: 1,
+        mindTokens: 10,
+        averageRating: 0,
+      };
+
+      const upsertActivity = async ({ where, create }) => {
+        const key = `${where.userId_activityDate.userId}:${where.userId_activityDate.activityDate.toISOString()}`;
+        const existing = activityStore.get(key);
+        const nextTypes = Array.from(new Set([...(existing?.activityTypes || []), ...(create.activityTypes || [])]));
+        const record = {
+          userId: create.userId,
+          activityDate: create.activityDate,
+          activityTypes: nextTypes,
+        };
+        activityStore.set(key, record);
+        return record;
+      };
+
+      const findUniqueActivity = async ({ where }) => {
+        const key = `${where.userId_activityDate.userId}:${where.userId_activityDate.activityDate.toISOString()}`;
+        return activityStore.get(key) || null;
+      };
+
+      prisma.user.findFirst.mockResolvedValue(userRecord);
+      prisma.user.update.mockResolvedValue(userRecord);
+      prisma.activityDay.findUnique.mockImplementation(findUniqueActivity);
+      prisma.activityDay.upsert.mockImplementation(upsertActivity);
+      prisma.activityDay.findMany.mockImplementation(async () => Array.from(activityStore.values()));
+      prisma.tokenTransaction.findFirst.mockResolvedValue(null);
+      prisma._mockTx.tokenTransaction.create.mockResolvedValue({ id: 'tx-day2' });
+      prisma._mockTx.user.update.mockResolvedValue({ mindTokens: 20 });
+      prisma._mockTx.activityDay.findUnique.mockImplementation(findUniqueActivity);
+      prisma._mockTx.activityDay.upsert.mockImplementation(upsertActivity);
+      prisma.tutoringSession.findMany.mockResolvedValue([]);
+      prisma.doubtAnswer.count.mockResolvedValue(0);
+      prisma.userBadge.findMany.mockResolvedValue([]);
+      prisma.badge.upsert.mockImplementation(async ({ create }) => create);
+      prisma.userBadge.upsert.mockResolvedValue({});
+
+      const res = await request(app).post('/api/streak/checkin');
+      expect(res.status).toBe(200);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.alreadyCheckedIn).toBe(false);
+      expect(res.body.data.activeDates).toEqual(['2026-12-02', '2026-12-03']);
+      expect(res.body.data.totalActiveDays).toBe(2);
+      expect(res.body.data.currentStreak).toBe(2);
     });
   });
 });

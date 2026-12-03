@@ -16,7 +16,7 @@ const {
   getLeaderboard,
 } = require('../services/tokenEconomy');
 const { calculateStreak, recordCheckIn } = require('../services/streakService');
-const { toIstDateString } = require('../utils/istDate');
+const { getIstDateKey } = require('../utils/istDate');
 const { calculateBadges, evaluateAndPersistBadges } = require('../services/badgeCalculator');
 const { getPagination } = require('../utils/pagination');
 const { TOKENS_DAILY_LOGIN } = require('../utils/constants');
@@ -100,7 +100,7 @@ router.post('/tokens/award/forum', requireAuth, async (req, res, next) => {
     const streak = await calculateStreak(callerClerkId).catch(() => ({ currentStreak: 0 }));
     let streakBonus = null;
     if ([5, 10, 30].includes(streak.currentStreak) && !result.alreadyAwarded) {
-      const todayIST = toIstDateString(new Date());
+      const todayIST = getIstDateKey(new Date());
       streakBonus = await awardStreakBonus(callerClerkId, streak.currentStreak, `streak_${streak.currentStreak}_${todayIST}`);
     }
 
@@ -188,10 +188,11 @@ const handleCheckIn = async (req, res, next) => {
       }
     }
 
-    const todayIST = toIstDateString(new Date());
+    const now = new Date();
+    const todayIST = getIstDateKey(now);
     const checkinKey = `checkin_${user.id}_${todayIST}`;
 
-    const checkInResult = await recordCheckIn(uid);
+    const checkInResult = await recordCheckIn(uid, now);
     const streak = await calculateStreak(uid).catch(() => ({
       currentStreak: user.currentStreak || 0,
       longestStreak: user.longestStreak || 0,

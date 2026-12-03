@@ -1,8 +1,24 @@
-import { useMemo, useRef, useEffect } from 'react';
+import { useMemo, useRef, useEffect, useState, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { BarChart2 } from 'lucide-react';
-import { IST_OFFSET_MS, getIstDateString } from '../utils/istDate';
+import { getIstDateKey } from '../utils/istDate';
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function extractIstDateKey(value) {
+  if (!value) return '';
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+    return getIstDateKey(trimmed);
+  }
+  if (value instanceof Date) {
+    return getIstDateKey(value);
+  }
+  const raw = value.date ?? value.activityDate;
+  if (!raw) return '';
+  return extractIstDateKey(raw);
+}
 
 /**
  * Maps activity count to a 5-level intensity level (0 to 4), or -1 for future days.
@@ -52,6 +68,25 @@ export default function ConsistencyGraph({
   className = '',
 }) {
   const scrollContainerRef = useRef(null);
+  const [tooltip, setTooltip] = useState(null);
+
+  const showTooltip = useCallback((event, text) => {
+    if (!text) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1024;
+    const x = Math.min(Math.max(rect.left + rect.width / 2, 80), Math.max(80, viewportWidth - 80));
+    const showBelow = rect.top < 48;
+    setTooltip({
+      text,
+      x,
+      y: showBelow ? rect.bottom + 8 : rect.top - 8,
+      placement: showBelow ? 'bottom' : 'top',
+    });
+  }, []);
+
+  const hideTooltip = useCallback(() => {
+    setTooltip(null);
+  }, []);
 
   // Normalize incoming activity data into a Map<YYYY-MM-DD, count>
   const activityMap = useMemo(() => {
@@ -64,9 +99,7 @@ export default function ConsistencyGraph({
     if (rawDays.length > 0) {
       for (const item of rawDays) {
         if (!item) continue;
-        const dateKey = typeof item === 'string'
-          ? item.slice(0, 10)
-          : (item.date ? String(item.date).slice(0, 10) : (item.activityDate ? String(item.activityDate).slice(0, 10) : ''));
+        const dateKey = extractIstDateKey(item);
         if (dateKey) {
           const count = typeof item.count === 'number'
             ? item.count
@@ -82,9 +115,7 @@ export default function ConsistencyGraph({
 
     for (const d of rawDates) {
       if (!d) continue;
-      const dateKey = typeof d === 'string'
-        ? d.slice(0, 10)
-        : (d.date ? String(d.date).slice(0, 10) : (d.toISOString ? d.toISOString().slice(0, 10) : ''));
+      const dateKey = extractIstDateKey(d);
       if (dateKey && !map.has(dateKey)) {
         map.set(dateKey, 1);
       }
@@ -95,10 +126,8 @@ export default function ConsistencyGraph({
 
   // Build 53-week (Sun-Sat) calendar grid ending on the upcoming Saturday of today (IST)
   const { columns, monthHeaders, totalActiveCount } = useMemo(() => {
-    const now = new Date();
-    const todayStr = getIstDateString(now);
-    const today = new Date(now.getTime() + IST_OFFSET_MS);
-    today.setUTCHours(0, 0, 0, 0);
+    const todayStr = getIstDateKey();
+    const today = new Date(`${todayStr}T00:00:00.000Z`);
 
     // Advance to upcoming Saturday (end of week) in IST
     const endDate = new Date(today);
@@ -230,6 +259,7 @@ export default function ConsistencyGraph({
       {/* Heatmap Area */}
       <div
         ref={scrollContainerRef}
+        onScroll={hideTooltip}
         className="w-full overflow-x-auto pb-2 scroll-smooth select-none hide-scrollbar"
       >
         <div className="min-w-max flex flex-col py-1">
@@ -273,17 +303,14 @@ export default function ConsistencyGraph({
                     return (
                       <div
                         key={`${cIdx}-${rIdx}`}
-                        title={cell.tooltipText}
-                        className={`relative group w-[13px] h-[13px] rounded-[2.5px] cursor-pointer transition-all duration-150 ${getCellColorClass(cell.level)}`}
-                      >
-                        {/* Hover Tooltip Popup */}
-                        <div className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden group-hover:flex flex-col items-center z-50">
-                          <div className="bg-gray-900/95 dark:bg-[#12121E]/95 text-white text-[11px] font-medium py-1 px-2.5 rounded-md shadow-xl whitespace-nowrap border border-gray-700/60 dark:border-white/10 backdrop-blur-sm">
-                            {cell.tooltipText}
-                          </div>
-                          <div className="w-1.5 h-1.5 bg-gray-900/95 dark:bg-[#12121E]/95 rotate-45 -mt-0.5 border-r border-b border-gray-700/60 dark:border-white/10" />
-                        </div>
-                      </div>
+                        tabIndex={0}
+                        aria-label={cell.tooltipText}
+                        onMouseEnter={(e) => showTooltip(e, cell.tooltipText)}
+                        onMouseLeave={hideTooltip}
+                        onFocus={(e) => showTooltip(e, cell.tooltipText)}
+                        onBlur={hideTooltip}
+                        className={`w-[13px] h-[13px] rounded-[2.5px] cursor-pointer transition-all duration-150 focus:outline-none focus:ring-1 focus:ring-focus-purple ${getCellColorClass(cell.level)}`}
+                      />
                     );
                   })}
                 </div>
@@ -315,6 +342,29 @@ export default function ConsistencyGraph({
           <span className="text-[11px]">More</span>
         </div>
       </div>
+
+      {tooltip && typeof document !== 'undefined' && createPortal(
+        <div
+          role="tooltip"
+          className="pointer-events-none fixed z-[9999] flex flex-col items-center"
+          style={{
+            left: `${tooltip.x}px`,
+            top: `${tooltip.y}px`,
+            transform: tooltip.placement === 'top' ? 'translate(-50%, -100%)' : 'translate(-50%, 0)',
+          }}
+        >
+          {tooltip.placement === 'bottom' && (
+            <div className="w-1.5 h-1.5 bg-gray-900/95 dark:bg-[#12121E]/95 rotate-45 -mb-0.5 border-l border-t border-gray-700/60 dark:border-white/10" />
+          )}
+          <div className="bg-gray-900/95 dark:bg-[#12121E]/95 text-white text-[11px] font-medium py-1 px-2.5 rounded-md shadow-xl whitespace-nowrap border border-gray-700/60 dark:border-white/10 backdrop-blur-sm">
+            {tooltip.text}
+          </div>
+          {tooltip.placement === 'top' && (
+            <div className="w-1.5 h-1.5 bg-gray-900/95 dark:bg-[#12121E]/95 rotate-45 -mt-0.5 border-r border-b border-gray-700/60 dark:border-white/10" />
+          )}
+        </div>,
+        document.body,
+      )}
     </div>
   );
 

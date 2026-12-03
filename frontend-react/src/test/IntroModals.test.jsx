@@ -4,149 +4,112 @@ import Onboarding from '../components/Onboarding';
 import { INTRO_SLIDES } from '../constants/introSlides';
 import { INTRO_SEEN_KEY } from '../App';
 
-describe('Mindcraft 4-Step Intro Walkthrough Modals', () => {
+describe('MindCraft 4-Step Editorial Intro Modals', () => {
   beforeEach(() => {
     localStorage.clear();
     vi.clearAllMocks();
   });
 
-  it('renders all 4 slides in order and advances with Next and Back buttons', async () => {
+  it('renders all 4 slides in order with unique micro-previews and advances cleanly 1 -> 4', async () => {
     const handleComplete = vi.fn();
 
     render(<Onboarding isOpen={true} onComplete={handleComplete} />);
 
-    // Step 1: Welcome
+    // Slide 1
     expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByText('1 / 4')).toBeInTheDocument();
-    expect(screen.getByText('Welcome to Mindcraft')).toBeInTheDocument();
-    expect(screen.getByText('Peer-to-Peer Academic Playground')).toBeInTheDocument();
+    expect(screen.getByTestId('intro-step-counter')).toHaveTextContent('01 / 04');
+    expect(screen.getByText('Welcome to MindCraft')).toBeInTheDocument();
+    expect(screen.getByTestId('intro-preview-skill-exchange')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /back/i })).not.toBeInTheDocument();
 
-    // Advance to Step 2
-    fireEvent.click(screen.getByRole('button', { name: /next/i }));
-    expect(screen.getByText('2 / 4')).toBeInTheDocument();
-    expect(await screen.findByText('Smart Peer Matching')).toBeInTheDocument();
-    expect(screen.getByText('Find Mates Who Teach What You Learn')).toBeInTheDocument();
+    // Advance to Slide 2
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+    expect(await screen.findByText('Find Your Study Mates')).toBeInTheDocument();
+    expect(screen.getByTestId('intro-step-counter')).toHaveTextContent('02 / 04');
+    expect(screen.getByTestId('intro-preview-peer-match')).toBeInTheDocument();
+    expect(screen.getByText('94% Match')).toBeInTheDocument();
 
-    // Advance to Step 3
-    fireEvent.click(screen.getByRole('button', { name: /next/i }));
-    expect(screen.getByText('3 / 4')).toBeInTheDocument();
-    expect(await screen.findByText('Doubt Forum & Live Sessions')).toBeInTheDocument();
-    expect(screen.getByText('Bilingual AI Hints & Real-Time Chat')).toBeInTheDocument();
+    // Advance to Slide 3
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+    expect(await screen.findByText('Doubts, Live Chat & Sessions')).toBeInTheDocument();
+    expect(screen.getByTestId('intro-step-counter')).toHaveTextContent('03 / 04');
+    expect(screen.getByTestId('intro-preview-chat-session')).toBeInTheDocument();
 
-    // Back to Step 2
+    // Back to Slide 2
     fireEvent.click(screen.getByRole('button', { name: /back/i }));
-    expect(screen.getByText('2 / 4')).toBeInTheDocument();
-    expect(await screen.findByText('Smart Peer Matching')).toBeInTheDocument();
+    expect(await screen.findByText('Find Your Study Mates')).toBeInTheDocument();
+    expect(screen.getByTestId('intro-step-counter')).toHaveTextContent('02 / 04');
 
-    // Forward to Step 3 then Step 4
-    fireEvent.click(screen.getByRole('button', { name: /next/i }));
-    expect(screen.getByText('3 / 4')).toBeInTheDocument();
-    expect(await screen.findByText('Doubt Forum & Live Sessions')).toBeInTheDocument();
+    // Forward to Slide 3 then Slide 4
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+    expect(await screen.findByText('Doubts, Live Chat & Sessions')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /next/i }));
-    expect(screen.getByText('4 / 4')).toBeInTheDocument();
-    expect(await screen.findByText('Gamified Progress')).toBeInTheDocument();
-    expect(screen.getByText('Tokens, Streaks, Badges & Leaderboard')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /continue/i }));
+    expect(await screen.findByText('Build Daily Momentum')).toBeInTheDocument();
+    expect(screen.getByTestId('intro-step-counter')).toHaveTextContent('04 / 04');
+    expect(screen.getByTestId('intro-preview-daily-momentum')).toBeInTheDocument();
 
-    // Final button is "Get Started"
+    // Final CTA is "Get Started"
     const getStartedBtn = screen.getByRole('button', { name: /get started/i });
-    expect(getStartedBtn).toBeInTheDocument();
-
-    // Completing step 4 calls onComplete
     fireEvent.click(getStartedBtn);
     expect(handleComplete).toHaveBeenCalledTimes(1);
   });
 
-  it('allows clicking Skip or Close to exit walkthrough immediately', () => {
-    const handleComplete = vi.fn();
+  it('allows clicking Skip to exit immediately and persists completion in localStorage', () => {
+    const handleComplete = vi.fn(() => {
+      localStorage.setItem(INTRO_SEEN_KEY, 'true');
+    });
 
-    render(<Onboarding isOpen={true} onComplete={handleComplete} />);
-
-    expect(screen.getByText('1 / 4')).toBeInTheDocument();
-
-    const skipBtn = screen.getByRole('button', { name: /skip/i });
-    fireEvent.click(skipBtn);
-
-    expect(handleComplete).toHaveBeenCalledTimes(1);
-  });
-
-  it('allows jumping between slides using progress indicator dots', async () => {
-    render(<Onboarding isOpen={true} onComplete={vi.fn()} />);
-
-    expect(screen.getByText('1 / 4')).toBeInTheDocument();
-
-    const dot3 = screen.getByRole('button', { name: /go to slide 3/i });
-    fireEvent.click(dot3);
-
-    expect(screen.getByText('3 / 4')).toBeInTheDocument();
-    expect(await screen.findByText('Doubt Forum & Live Sessions')).toBeInTheDocument();
-  });
-
-  it('sets localStorage flag mindcraft_intro_seen_v1 on completion so it does not auto-reopen', () => {
-    expect(localStorage.getItem(INTRO_SEEN_KEY)).toBeNull();
-
-    // Simulate completion
-    localStorage.setItem(INTRO_SEEN_KEY, 'true');
-    expect(localStorage.getItem(INTRO_SEEN_KEY)).toBe('true');
-
-    // When flagged, isOpen=false prevents rendering
-    const { container } = render(
-      <Onboarding
-        isOpen={localStorage.getItem(INTRO_SEEN_KEY) !== 'true'}
-        onComplete={vi.fn()}
-      />
+    const { rerender, container } = render(
+      <Onboarding isOpen={localStorage.getItem(INTRO_SEEN_KEY) !== 'true'} onComplete={handleComplete} />
     );
 
+    fireEvent.click(screen.getByRole('button', { name: /skip/i }));
+    expect(handleComplete).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(INTRO_SEEN_KEY)).toBe('true');
+
+    rerender(
+      <Onboarding isOpen={localStorage.getItem(INTRO_SEEN_KEY) !== 'true'} onComplete={handleComplete} />
+    );
     expect(container.firstChild).toBeNull();
   });
 
-  it('defines 4 distinct core slides matching all feature specifications', () => {
-    expect(INTRO_SLIDES).toHaveLength(4);
-    expect(INTRO_SLIDES[0].title).toBe('Welcome to Mindcraft');
-    expect(INTRO_SLIDES[1].title).toBe('Smart Peer Matching');
-    expect(INTRO_SLIDES[2].title).toBe('Doubt Forum & Live Sessions');
-    expect(INTRO_SLIDES[3].title).toBe('Gamified Progress');
-  });
-
-  it('updates Slide 2 copy to peer matchmaking without any Sarvam or voice references', async () => {
+  it('allows jumping between slides using segmented progress bars', async () => {
     render(<Onboarding isOpen={true} onComplete={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole('button', { name: /next/i }));
+    expect(screen.getByTestId('intro-step-counter')).toHaveTextContent('01 / 04');
+    fireEvent.click(screen.getByRole('button', { name: /go to slide 3/i }));
 
-    expect(await screen.findByText('Smart Peer Matching')).toBeInTheDocument();
-    expect(screen.getByText('Find Mates Who Teach What You Learn')).toBeInTheDocument();
-    expect(screen.getByText(/compatible study partners based on mutual skills/i)).toBeInTheDocument();
-    expect(screen.getByText('Mutual Skill Matchmaking')).toBeInTheDocument();
-    expect(screen.getByText('Course & Topic Alignment')).toBeInTheDocument();
-    expect(screen.getByText('Verified Study Partners')).toBeInTheDocument();
-
-    const dialogText = screen.getByRole('dialog').textContent || '';
-    expect(dialogText).not.toMatch(/voice/i);
-    expect(dialogText).not.toMatch(/sarvam/i);
-
-    const slide2Text = JSON.stringify(INTRO_SLIDES[1]);
-    expect(slide2Text).not.toMatch(/voice/i);
-    expect(slide2Text).not.toMatch(/sarvam/i);
+    expect(await screen.findByText('Doubts, Live Chat & Sessions')).toBeInTheDocument();
+    expect(screen.getByTestId('intro-step-counter')).toHaveTextContent('03 / 04');
   });
 
-  it('renders highlight badges without sparkle characters across all slides', async () => {
+  it('contains zero voice-search/Sarvam text, zero sparkle glyphs, and zero pill highlights across all slides', async () => {
+    expect(INTRO_SLIDES).toHaveLength(4);
+    for (const slide of INTRO_SLIDES) {
+      expect(slide.highlights).toBeUndefined();
+      const serialized = JSON.stringify(slide);
+      expect(serialized).not.toMatch(/voice/i);
+      expect(serialized).not.toMatch(/sarvam/i);
+      expect(serialized).not.toContain('✨');
+      expect(serialized).not.toContain('✦');
+      expect(serialized).not.toMatch(/elevate your learning|master complex concepts/i);
+    }
+
     render(<Onboarding isOpen={true} onComplete={vi.fn()} />);
 
     for (let idx = 0; idx < INTRO_SLIDES.length; idx++) {
       const slide = INTRO_SLIDES[idx];
       expect(await screen.findByText(slide.title)).toBeInTheDocument();
 
-      for (const highlight of slide.highlights) {
-        const badge = screen.getByText(highlight);
-        expect(badge).toBeInTheDocument();
-        expect(badge.textContent).not.toContain('✦');
-      }
-
       const dialogText = screen.getByRole('dialog').textContent || '';
+      expect(dialogText).not.toMatch(/voice/i);
+      expect(dialogText).not.toMatch(/sarvam/i);
+      expect(dialogText).not.toContain('✨');
       expect(dialogText).not.toContain('✦');
 
       if (idx < INTRO_SLIDES.length - 1) {
-        fireEvent.click(screen.getByRole('button', { name: /next/i }));
+        fireEvent.click(screen.getByRole('button', { name: /continue/i }));
       }
     }
   });

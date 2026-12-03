@@ -11,7 +11,8 @@ const { invalidateMatchingFeeds } = require('../services/matchingCache');
 const { invalidateAuthUserCache } = require('../services/authUserCache');
 const { permanentlyDeleteUser } = require('../services/accountDeletion');
 const { clerkClient } = require('../config/clerk');
-const { calculateStreak, recordCheckIn, toDateString } = require('../services/streakCalculator');
+const { calculateStreak, recordCheckIn } = require('../services/streakCalculator');
+const { getIstDateKey, toIstActivityDate } = require('../utils/istDate');
 const { evaluateAndPersistBadges } = require('../services/badgeCalculator');
 const { getPagination } = require('../utils/pagination');
 
@@ -125,18 +126,10 @@ function resolveValidatedPhotoUrl(body = {}) {
   return validateMediaUrl(raw, 'Profile photo');
 }
 
-function getIstDateString(date = new Date()) {
-  if (typeof toDateString === 'function') {
-    return toDateString(date);
-  }
-  const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
-  return new Date(date.getTime() + IST_OFFSET_MS).toISOString().split('T')[0];
-}
-
 async function upsertInitialActivityDay(tx, userId) {
   if (!tx.activityDay?.upsert) return;
-  const dateStr = getIstDateString(new Date());
-  const activityDate = new Date(`${dateStr}T00:00:00.000Z`);
+  const dateKey = getIstDateKey(new Date());
+  const activityDate = toIstActivityDate(dateKey);
   const existingDay = typeof tx.activityDay.findUnique === 'function'
     ? await tx.activityDay.findUnique({
         where: { userId_activityDate: { userId, activityDate } },

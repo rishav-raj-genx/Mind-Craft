@@ -7,7 +7,7 @@
 
 const { prisma } = require('../config/prisma');
 const { resolveUser } = require('../utils/userResolver');
-const { toIstDateString, getIstDayOfWeek } = require('../utils/istDate');
+const { getIstDateKey, getIstDayOfWeek, toIstActivityDate } = require('../utils/istDate');
 
 const BADGE_MILESTONES = [
   { days: 3,   name: 'Spark Starter',    emoji: '🌱', icon: 'Sprout',    level: 1, freezeReward: 1 },
@@ -19,15 +19,15 @@ const BADGE_MILESTONES = [
 ];
 
 function toDateString(date = new Date()) {
-  return toIstDateString(date);
+  return getIstDateKey(date);
 }
 
-async function recordCheckIn(uid) {
+async function recordCheckIn(uid, now = new Date()) {
   const user = await resolveUser(uid);
   if (!user) throw Object.assign(new Error('User not found'), { statusCode: 404 });
 
-  const dateStr = toDateString(new Date());
-  const activityDate = new Date(`${dateStr}T00:00:00.000Z`);
+  const dateStr = getIstDateKey(now);
+  const activityDate = toIstActivityDate(dateStr);
   const existing = await prisma.activityDay.findUnique({
     where: { userId_activityDate: { userId: user.id, activityDate } },
     select: { activityTypes: true },
@@ -40,7 +40,7 @@ async function recordCheckIn(uid) {
     create: { userId: user.id, activityDate, activityTypes },
   });
 
-  return { alreadyCheckedIn: Boolean(existing) };
+  return { alreadyCheckedIn: Boolean(existing), dateKey: dateStr };
 }
 
 async function calculateStreak(uid) {
@@ -65,15 +65,24 @@ async function calculateStreak(uid) {
     orderBy: { activityDate: 'asc' },
   });
 
-  const activityDays = rows.map((row) => {
-    const date = row.activityDate.toISOString().slice(0, 10);
-    const count = Array.isArray(row.activityTypes) && row.activityTypes.length > 0 ? row.activityTypes.length : 1;
-    return {
-      date,
-      count,
-      activityTypes: Array.isArray(row.activityTypes) ? row.activityTypes : [],
-    };
-  });
+  const dayMap = new Map();
+  for (const row of rows) {
+    const date = getIstDateKey(row.activityDate);
+    const types = Array.isArray(row.activityTypes) ? row.activityTypes : [];
+    const existingDay = dayMap.get(date);
+    if (existingDay) {
+      const mergedTypes = Array.from(new Set([...existingDay.activityTypes, ...types]));
+      existingDay.activityTypes = mergedTypes;
+      existingDay.count = mergedTypes.length > 0 ? mergedTypes.length : existingDay.count;
+    } else {
+      dayMap.set(date, {
+        date,
+        count: types.length > 0 ? types.length : 1,
+        activityTypes: types,
+      });
+    }
+  }
+  const activityDays = Array.from(dayMap.values()).sort((a, b) => a.date.localeCompare(b.date));
   const activeDates = activityDays.map((a) => a.date);
   const activeDateSet = new Set(activeDates);
   const longestStreak = computeLongestStreak(activeDates);
@@ -259,4 +268,5 @@ module.exports = {
   buildConsistencyGrid,
   getLast35ActiveDates,
   toDateString,
+  getIstDateKey,
 };

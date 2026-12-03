@@ -1,8 +1,12 @@
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/react';
+import { describe, expect, it, vi, afterEach } from 'vitest';
 import ConsistencyGraph from '../components/ConsistencyGraph';
 
 describe('ConsistencyGraph Component', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('renders title, subtitle, day-of-week labels, and legend', () => {
     render(
       <ConsistencyGraph
@@ -45,5 +49,30 @@ describe('ConsistencyGraph Component', () => {
     );
 
     expect(screen.getByTestId('active-days-summary')).toHaveTextContent('2 active days in the past year');
+  });
+
+  it('marks Dec 3 active at 2:30 AM IST (2026-12-02T21:00:00Z) and renders a single non-native hover tooltip', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-02T21:00:00.000Z'));
+
+    render(
+      <ConsistencyGraph
+        activeDates={['2026-12-03']}
+        activityDays={[{ date: '2026-12-03', count: 1 }]}
+      />
+    );
+
+    expect(screen.getByTestId('active-days-summary')).toHaveTextContent('1 active day in the past year');
+
+    const dec3Cell = screen.getByLabelText('Dec 3, 2026 — 1 activity');
+    expect(dec3Cell).not.toHaveAttribute('title');
+
+    fireEvent.mouseEnter(dec3Cell);
+    const tooltips = screen.getAllByRole('tooltip');
+    expect(tooltips).toHaveLength(1);
+    expect(tooltips[0]).toHaveTextContent('Dec 3, 2026 — 1 activity');
+
+    fireEvent.mouseLeave(dec3Cell);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
   });
 });

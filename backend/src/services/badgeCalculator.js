@@ -1,6 +1,7 @@
 const { prisma } = require('../config/prisma');
 const { calculateStreak } = require('./streakCalculator');
 const { resolveUser } = require('../utils/userResolver');
+const { getIstHour } = require('../utils/istDate');
 
 const BADGE_DEFINITIONS = [
   { id: 'first_step', name: 'First Step', emoji: '👋', description: 'Completed your Mindcraft profile and joined the community', metric: 'profileCompleted', thresholds: [1], tokenReward: 10, color: 'from-emerald-500/20 to-teal-400/10', borderColor: 'border-emerald-400/30', iconColor: 'text-emerald-500' },
@@ -232,7 +233,7 @@ async function getSessionMetrics(userId) {
 
   const lateNightSessions = sessions.filter((s) => {
     if (!s.scheduledFor) return false;
-    const hour = new Date(s.scheduledFor).getUTCHours();
+    const hour = getIstHour(s.scheduledFor);
     return hour >= 0 && hour < 5;
   }).length;
 

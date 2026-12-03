@@ -3,7 +3,7 @@ import { useAuth as useClerkAuth, useClerk, useUser } from '@clerk/react';
 import api, { setClerkTokenProvider } from '../config/api';
 import { queryClient, seedUserProfileCache } from '../config/queryClient';
 import { clearCache } from '../utils/cache';
-import { getIstDateString } from '../utils/istDate';
+import { getIstDateKey, msUntilNextIstMidnight } from '../utils/istDate';
 
 const AuthContext = createContext({});
 
@@ -22,6 +22,7 @@ export const AuthProvider = ({ children }) => {
   const [isCheckingProfile, setIsCheckingProfile] = useState(false);
   const [isRegistered, setIsRegistered] = useState(false);
   const [needsOnboarding, setNeedsOnboarding] = useState(false);
+  const [istDayKey, setIstDayKey] = useState(() => getIstDateKey());
 
   const acceptRegisteredProfile = useCallback((profile) => {
     if (!profile) return false;
@@ -136,11 +137,36 @@ export const AuthProvider = ({ children }) => {
   }, [user, userProfile]);
 
   useEffect(() => {
+    const syncIstDay = () => {
+      const nextKey = getIstDateKey();
+      setIstDayKey((prev) => (prev === nextKey ? prev : nextKey));
+    };
+
+    const delayMs = msUntilNextIstMidnight() + 500;
+    const timerId = window.setTimeout(syncIstDay, delayMs);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        syncIstDay();
+      }
+    };
+
+    window.addEventListener('focus', syncIstDay);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      window.clearTimeout(timerId);
+      window.removeEventListener('focus', syncIstDay);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [istDayKey]);
+
+  useEffect(() => {
     if (!isSignedIn || !isRegistered || needsOnboarding) return;
     const uid = currentUser?.uid || currentUser?.id;
     if (!uid) return;
 
-    const todayStr = getIstDateString();
+    const todayStr = getIstDateKey();
     const storageKey = `mindcraft_checkin_${uid}_${todayStr}`;
 
     if (localStorage.getItem(storageKey)) return;
@@ -168,7 +194,7 @@ export const AuthProvider = ({ children }) => {
     return () => {
       isMounted = false;
     };
-  }, [isSignedIn, isRegistered, needsOnboarding, currentUser?.uid, currentUser?.id]);
+  }, [isSignedIn, isRegistered, needsOnboarding, currentUser?.uid, currentUser?.id, istDayKey]);
 
   // Safe fallback auth methods delegating to Clerk's modal or navigation API
   const loginWithGoogle = useCallback(async () => {
