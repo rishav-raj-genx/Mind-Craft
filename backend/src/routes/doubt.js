@@ -12,16 +12,56 @@ const { generateStudyHint } = require('../services/sarvamAI');
 const { v4: uuidv4 } = require('uuid');
 const { getPagination } = require('../utils/pagination');
 const { broadcastToGlobal } = require('../services/chatService');
-const { emitToUser } = require('../config/socket');
+const { emitToUser, emitToAll } = require('../config/socket');
 const { resolveUser } = require('../utils/userResolver');
 const { evaluateAndPersistBadges } = require('../services/badgeCalculator');
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const MAX_DOUBT_IMAGES = 4;
-const MAX_DOUBT_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_DOUBT_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_COMPRESSED_IMAGE_BYTES = 320 * 1024;
 const ALLOWED_IMAGE_MIMES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+
+function isDisallowedImageSignature(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) return true;
+  const headText = buffer.subarray(0, 128).toString('utf8').trimStart().toLowerCase();
+  return (
+    headText.startsWith('<svg') ||
+    headText.startsWith('<?xml') ||
+    headText.startsWith('<!doctype') ||
+    headText.startsWith('<html') ||
+    headText.startsWith('<script') ||
+    headText.startsWith('<?php')
+  );
+}
+
+function matchesImageMagicBytes(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return false;
+  // JPEG: FF D8 FF
+  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return true;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47 &&
+    buffer[4] === 0x0d &&
+    buffer[5] === 0x0a &&
+    buffer[6] === 0x1a &&
+    buffer[7] === 0x0a
+  ) {
+    return true;
+  }
+  // WebP: RIFF....WEBP
+  if (
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return true;
+  }
+  return false;
+}
 
 const uploadDoubtImages = multer({
   storage: multer.memoryStorage(),
@@ -44,18 +84,24 @@ const uploadDoubtImages = multer({
 
 
 const compressDoubtImage = async (file, index) => {
+  if (isDisallowedImageSignature(file.buffer) || !matchesImageMagicBytes(file.buffer)) {
+    const error = new Error('Invalid or unsafe image file content. Only JPEG, PNG, and WebP images are allowed.');
+    error.statusCode = 415;
+    throw error;
+  }
+
   try {
     let buffer = await sharp(file.buffer, { failOn: 'none' })
       .rotate()
-      .resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true })
-      .webp({ quality: 72, effort: 4 })
+      .resize({ width: 1200, height: 1200, fit: 'inside', withoutEnlargement: true })
+      .webp({ quality: 75, effort: 4 })
       .toBuffer();
 
     if (buffer.length > MAX_COMPRESSED_IMAGE_BYTES) {
       buffer = await sharp(file.buffer, { failOn: 'none' })
         .rotate()
         .resize({ width: 960, height: 960, fit: 'inside', withoutEnlargement: true })
-        .webp({ quality: 58, effort: 5 })
+        .webp({ quality: 60, effort: 5 })
         .toBuffer();
     }
 
@@ -143,6 +189,7 @@ const processStudyHintInBackground = ({ doubtId, title, content, tag, authorId, 
     try {
       if (authorId) emitToUser(authorId, 'doubt:hint_ready', payload);
       if (clerkUserId && clerkUserId !== authorId) emitToUser(clerkUserId, 'doubt:hint_ready', payload);
+      if (typeof emitToAll === 'function') emitToAll('doubt:hint_ready', payload);
     } catch (_socketErr) {
       // Socket.io server may not be initialized in isolated test runs
     }
@@ -215,8 +262,8 @@ router.post(
   uploadDoubtImages.array('images', MAX_DOUBT_IMAGES),
   attachCompressedDoubtImages,
   [
-    body('title').trim().isLength({ min: 5 }).withMessage('Title must be at least 5 characters'),
-    body('content').trim().isLength({ min: 10 }).withMessage('Content must be at least 10 characters'),
+    body('title').trim().isLength({ min: 3, max: 120 }).withMessage('Title must be between 3 and 120 characters'),
+    body('content').trim().isLength({ min: 3, max: 1000 }).withMessage('Description must be between 3 and 1000 characters'),
     body('tag').trim().notEmpty().withMessage('Subject tag is required'),
   ],
   async (req, res, next) => {
@@ -304,11 +351,11 @@ router.post(
             },
           });
         });
-      }).catch(() => {});
+      }).catch(() => { });
 
       try {
         await evaluateAndPersistBadges(user.clerkUserId || user.id);
-      } catch (_e) {}
+      } catch (_e) { }
 
       res.status(201).json({ success: true, data: formatted });
     } catch (err) {
@@ -394,7 +441,7 @@ router.get('/', optionalAuth, async (req, res, next) => {
       },
       include: {
         author: { include: { college: true, department: true } },
-        images: true,
+        images: { orderBy: { sortOrder: 'asc' } },
         answers: { where: { deletedAt: null }, include: { author: true } },
         votes: true,
       },
@@ -523,11 +570,11 @@ router.post('/:id/answer', requireAuth, [
 
     try {
       await awardForumAnswer(user.clerkUserId, id);
-    } catch (_err) {}
+    } catch (_err) { }
 
     try {
       await evaluateAndPersistBadges(user.clerkUserId || user.id);
-    } catch (_err) {}
+    } catch (_err) { }
 
     broadcastToGlobal(doubt.author.clerkUserId, {
       type: 'global_forum_doubt',
@@ -706,14 +753,14 @@ const handleAcceptAnswer = async (req, res, next) => {
       if (answer.author?.clerkUserId) {
         await awardForumAnswer(answer.author.clerkUserId, id, `forum_${id}_${answerId}`);
       }
-    } catch (_err) {}
+    } catch (_err) { }
 
     try {
       const answerAuthorId = answer.author?.clerkUserId || answer.authorId;
       if (answerAuthorId) {
         await evaluateAndPersistBadges(answerAuthorId);
       }
-    } catch (_err) {}
+    } catch (_err) { }
 
     if (answer.author?.clerkUserId) {
       broadcastToGlobal(answer.author.clerkUserId, {

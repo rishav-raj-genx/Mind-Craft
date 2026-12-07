@@ -6,11 +6,7 @@ export const voiceService = {
     formData.append('audio', audioBlob, fileName);
     formData.append('languageCode', languageCode);
 
-    const response = await api.post('/voice-search', formData, {
-      headers: {
-        'Content-Type': 'multipart/form-data',
-      },
-    });
+    const response = await api.post('/voice-search', formData);
     return response.data;
   },
 

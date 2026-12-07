@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
-import imageCompression from 'browser-image-compression';
+import { compressImageFile } from '../utils/imageCompress';
 import { useAuth } from '../context/AuthContext';
 import { useNotifications } from '../context/NotificationContext';
 import {
@@ -57,21 +57,7 @@ const TAGS = ['#DSA', '#Math', '#Physics', '#Economics', '#Web Dev', '#Python', 
 const FILTERS = ['All Doubts', 'My Doubts', '#DSA', '#Math', '#Physics', '#Economics', '#Web Dev', '#Python', '#ML', '#Other'];
 const MAX_DOUBT_IMAGES = 4;
 
-const compressDoubtImage = async (file) => {
-  const compressed = await imageCompression(file, {
-    maxSizeMB: 0.35,
-    maxWidthOrHeight: 1280,
-    useWebWorker: true,
-    fileType: 'image/webp',
-    initialQuality: 0.72,
-  });
-
-  return new File(
-    [compressed],
-    `${file.name.replace(/\.[^.]+$/, '') || 'doubt-image'}.webp`,
-    { type: 'image/webp', lastModified: Date.now() },
-  );
-};
+const compressDoubtImage = async (file) => compressImageFile(file);
 
 // Format timestamp
 const timeAgo = (ts) => {
@@ -133,34 +119,93 @@ const ImageSlideshowModal = ({ images = [], startIndex = 0, onClose }) => {
     setIndex(startIndex);
   }, [startIndex]);
 
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        onClose();
+      } else if (e.key === 'ArrowLeft' && images.length > 1) {
+        setIndex((curr) => (curr - 1 + images.length) % images.length);
+      } else if (e.key === 'ArrowRight' && images.length > 1) {
+        setIndex((curr) => (curr + 1) % images.length);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [images.length, onClose]);
+
   const goPrev = () => setIndex(curr => (curr - 1 + images.length) % images.length);
   const goNext = () => setIndex(curr => (curr + 1) % images.length);
 
   if (!current) return null;
 
   return (
-    <div className="fixed inset-0 z-[70] bg-black/90 backdrop-blur-sm flex items-center justify-center p-4">
-      <button onClick={onClose} aria-label="Close image preview" className="absolute top-5 right-5 w-11 h-11 rounded-full bg-white/95 text-gray-900 flex items-center justify-center shadow-lg">
+    <div
+      className="fixed inset-0 z-[70] bg-black/90 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <button onClick={onClose} aria-label="Close image preview" className="absolute top-5 right-5 w-11 h-11 rounded-full bg-white/95 text-gray-900 flex items-center justify-center shadow-lg hover:scale-105 transition-transform">
         <X size={22} />
       </button>
       <img
         src={current.dataUri}
-        alt="Doubt attachment"
-        className="max-w-full max-h-[74vh] object-contain rounded-2xl shadow-2xl"
+        alt={`Doubt attachment ${index + 1} of ${images.length}`}
+        className="max-w-full max-h-[76vh] object-contain rounded-2xl shadow-2xl"
       />
       {images.length > 1 && (
-        <div className="absolute bottom-8 left-0 right-0 flex items-center justify-center gap-4">
-          <button onClick={goPrev} aria-label="Previous image" className="w-12 h-12 rounded-full bg-[#DCFD8B] text-[#151f00] flex items-center justify-center shadow-lg">
+        <div className="absolute bottom-8 left-0 right-0 flex items-center justify-center gap-4 pointer-events-none">
+          <button onClick={goPrev} aria-label="Previous image" className="pointer-events-auto w-12 h-12 rounded-full bg-[#DCFD8B] text-[#151f00] flex items-center justify-center shadow-lg hover:scale-105 transition-transform">
             <ChevronLeft size={24} />
           </button>
           <span className="px-4 py-2 rounded-full bg-white/10 border border-white/20 text-white text-sm font-bold">
-            {index + 1}/{images.length}
+            {index + 1} / {images.length}
           </span>
-          <button onClick={goNext} aria-label="Next image" className="w-12 h-12 rounded-full bg-[#DCFD8B] text-[#151f00] flex items-center justify-center shadow-lg">
+          <button onClick={goNext} aria-label="Next image" className="pointer-events-auto w-12 h-12 rounded-full bg-[#DCFD8B] text-[#151f00] flex items-center justify-center shadow-lg hover:scale-105 transition-transform">
             <ChevronRight size={24} />
           </button>
         </div>
       )}
+    </div>
+  );
+};
+
+const DoubtImageGrid = ({ images = [], onImageOpen }) => {
+  if (!images.length) return null;
+  const visible = images.slice(0, 4);
+  const gridClass =
+    visible.length === 1
+      ? 'grid-cols-1'
+      : visible.length === 3
+        ? 'grid-cols-3'
+        : 'grid-cols-2';
+  const heightClass =
+    visible.length === 1
+      ? 'h-52'
+      : visible.length === 3
+        ? 'h-32'
+        : 'h-36';
+
+  return (
+    <div className={`mt-3 grid ${gridClass} gap-2`}>
+      {visible.map((img, idx) => (
+        <button
+          key={img.id || idx}
+          type="button"
+          onClick={() => onImageOpen(images, idx)}
+          aria-label={`View attachment ${idx + 1} of ${images.length}`}
+          className={`relative w-full ${heightClass} rounded-2xl overflow-hidden bg-gray-100 dark:bg-gray-800 border border-gray-200/70 dark:border-gray-700/70 group/img`}
+        >
+          <img
+            src={img.dataUri}
+            alt={`Doubt attachment ${idx + 1}`}
+            className="w-full h-full object-cover group-hover/img:scale-[1.02] transition-transform duration-200"
+          />
+          {visible.length > 1 && (
+            <span className="absolute right-2 bottom-2 rounded-full bg-black/65 text-white text-[10px] font-bold px-2 py-0.5">
+              {idx + 1}/{images.length}
+            </span>
+          )}
+        </button>
+      ))}
     </div>
   );
 };
@@ -172,7 +217,9 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
   const [tag, setTag] = useState(TAGS[0]);
   const [images, setImages] = useState([]);
   const [compressingImages, setCompressingImages] = useState(false);
+  const [compressionProgress, setCompressionProgress] = useState({ done: 0, total: 0 });
   const [error, setError] = useState('');
+  const imagesRef = useRef([]);
 
   const [recording, setRecording] = useState(false);
   const [processingVoice, setProcessingVoice] = useState(false);
@@ -209,8 +256,15 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
       }
       audioChunksRef.current = [];
       stopMediaTracks();
+      imagesRef.current.forEach((img) => {
+        if (img.previewUrl) URL.revokeObjectURL(img.previewUrl);
+      });
     };
   }, []);
+
+  useEffect(() => {
+    imagesRef.current = images;
+  }, [images]);
 
   const handleImageSelect = async (e) => {
     const selected = Array.from(e.target.files || []);
@@ -224,8 +278,14 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
     }
 
     setCompressingImages(true);
+    setCompressionProgress({ done: 0, total: selected.length });
     try {
-      const compressed = await Promise.all(selected.map(compressDoubtImage));
+      const compressed = [];
+      for (let i = 0; i < selected.length; i += 1) {
+        const file = await compressDoubtImage(selected[i]);
+        compressed.push(file);
+        setCompressionProgress({ done: i + 1, total: selected.length });
+      }
       const next = compressed.map((file) => ({
         id: `${file.name}-${file.lastModified}-${Math.random().toString(36).slice(2)}`,
         file,
@@ -234,9 +294,10 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
       setImages(prev => [...prev, ...next].slice(0, MAX_DOUBT_IMAGES));
     } catch (err) {
       console.error('Image compression failed:', err);
-      setError('Could not compress this image. Please try another screenshot.');
+      setError(err?.message || 'Could not compress this image. Please try another screenshot.');
     } finally {
       setCompressingImages(false);
+      setCompressionProgress({ done: 0, total: 0 });
     }
   };
 
@@ -326,9 +387,19 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
-    if (!title.trim()) { setError('Please enter a title for your doubt.'); return; }
-    if (!content.trim()) { setError('Please describe your doubt.'); return; }
-    await onSubmit({ title: title.trim(), content: content.trim(), tag, images: images.map(img => img.file) });
+    const trimmedTitle = title.trim();
+    const trimmedContent = content.trim();
+    if (trimmedTitle.length < 3) { setError('Title must be at least 3 characters.'); return; }
+    if (trimmedContent.length < 3) { setError('Description must be at least 3 characters.'); return; }
+    try {
+      await onSubmit({ title: trimmedTitle, content: trimmedContent, tag, images: images.map(img => img.file) });
+    } catch (err) {
+      const data = err?.response?.data;
+      const detailMessages = Array.isArray(data?.details)
+        ? data.details.map((d) => d.message).filter(Boolean).join(' ')
+        : '';
+      setError(detailMessages || data?.message || data?.error || err?.message || 'Failed to post doubt. Please try again.');
+    }
   };
 
   return (
@@ -438,9 +509,9 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
                 } disabled:opacity-50`}
               >
                 {processingVoice ? (
-                  <><Loader2 size={12} className="animate-spin" /> Processing...</>
+                  <><Loader2 size={12} className="animate-spin" /> Transcribing...</>
                 ) : recording ? (
-                  <><Square size={12} fill="currentColor" /> Stop</>
+                  <><Square size={12} fill="currentColor" /> Listening... Stop</>
                 ) : (
                   <><Mic size={12} /> Speak</>
                 )}
@@ -478,7 +549,9 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
               className="w-full py-3 rounded-2xl border border-dashed border-[#7C3AED]/50 bg-purple-50 dark:bg-purple-900/20 text-[#7C3AED] dark:text-purple-300 font-bold text-sm flex items-center justify-center gap-2 disabled:opacity-60"
             >
               {compressingImages ? <Loader2 size={17} className="animate-spin" /> : <ImageIcon size={17} />}
-              {compressingImages ? 'Compressing...' : `Add images (${images.length}/${MAX_DOUBT_IMAGES})`}
+              {compressingImages
+                ? `Compressing ${compressionProgress.done}/${compressionProgress.total || 1}...`
+                : `Add images (${images.length}/${MAX_DOUBT_IMAGES})`}
             </button>
             <p className="text-xs text-gray-400 mt-2">Images are compressed before upload and compressed again on the server.</p>
 
@@ -582,18 +655,7 @@ const AnswerDoubtModal = ({ post, onClose, onSubmit, onAcceptAnswer, loading, is
             </div>
              <h3 className="font-bold text-gray-900 dark:text-white mb-1">{post.title}</h3>
              <p className="text-sm text-gray-600 dark:text-gray-400">{post.content}</p>
-             {(post.images || []).length > 0 && (
-               <button
-                 type="button"
-                 onClick={() => onImageOpen(post.images, 0)}
-                 className="mt-3 relative w-full h-36 rounded-2xl overflow-hidden bg-gray-100 dark:bg-gray-800"
-               >
-                 <img src={post.images[0].dataUri} alt="Doubt attachment" className="w-full h-full object-cover" />
-                 <span className="absolute right-3 bottom-3 rounded-full bg-black/70 text-white text-xs font-bold px-3 py-1">
-                   {post.images.length} image{post.images.length > 1 ? 's' : ''}
-                 </span>
-               </button>
-             )}
+             <DoubtImageGrid images={post.images || []} onImageOpen={onImageOpen} />
              <AIAssistHint hint={post.aiHint} status={post.aiAssistStatus} error={post.aiAssistError} />
           </div>
 
@@ -1067,18 +1129,10 @@ const DoubtForum = () => {
                 <div className="mb-4">
                   <h2 className="font-bold text-base text-gray-900 dark:text-white mb-1">{post.title}</h2>
                   <p className="text-sm text-gray-600 dark:text-gray-400 line-clamp-2 leading-relaxed">{post.content}</p>
-                  {(post.images || []).length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setImageViewer({ images: post.images, startIndex: 0 })}
-                      className="mt-3 relative w-full h-40 rounded-2xl overflow-hidden bg-gray-100 dark:bg-gray-800 border border-gray-100 dark:border-gray-800"
-                    >
-                      <img src={post.images[0].dataUri} alt="Doubt attachment" className="w-full h-full object-cover" />
-                      <span className="absolute right-3 bottom-3 rounded-full bg-black/70 text-white text-xs font-bold px-3 py-1">
-                        {post.images.length} image{post.images.length > 1 ? 's' : ''}
-                      </span>
-                    </button>
-                  )}
+                  <DoubtImageGrid
+                    images={post.images || []}
+                    onImageOpen={(imgs, startIndex) => setImageViewer({ images: imgs, startIndex })}
+                  />
                   <AIAssistHint hint={post.aiHint} status={post.aiAssistStatus} error={post.aiAssistError} />
                 </div>
 

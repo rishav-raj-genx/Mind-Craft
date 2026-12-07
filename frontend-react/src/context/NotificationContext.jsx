@@ -458,6 +458,8 @@ export const NotificationProvider = ({ children }) => {
         updateUnreadForumIds((prev) => new Set(prev).add(doubt.doubtId));
       }
 
+      queryClient.invalidateQueries({ queryKey: ['doubts'] });
+
       let title = 'New Doubt';
       let message = `${authorName} asked: "${doubt.doubtTitle || doubt.title || 'a new doubt'}"`;
       let notifType = 'NEW_DOUBT';

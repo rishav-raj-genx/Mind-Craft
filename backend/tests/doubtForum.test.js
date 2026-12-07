@@ -1,3 +1,4 @@
+const sharp = require('sharp');
 const request = require('supertest');
 
 jest.mock('@clerk/express', () => ({
@@ -5,6 +6,7 @@ jest.mock('@clerk/express', () => ({
 }));
 
 const mockEmitToUser = jest.fn();
+const mockEmitToAll = jest.fn();
 
 jest.mock('../src/config/prisma', () => {
   const mockPrisma = {
@@ -60,6 +62,7 @@ jest.mock('../src/config/socket', () => ({
   closeSocketServer: jest.fn().mockResolvedValue(),
   emitToUser: (...args) => mockEmitToUser(...args),
   emitToThread: jest.fn(),
+  emitToAll: (...args) => mockEmitToAll(...args),
 }));
 
 jest.mock('../src/workers/chatPersistenceWorker', () => ({
@@ -84,6 +87,7 @@ jest.mock('../src/services/tokenEconomy', () => ({
 
 const { prisma } = require('../src/config/prisma');
 const { generateStudyHint } = require('../src/services/sarvamAI');
+const { broadcastToGlobal } = require('../src/services/chatService');
 const { app, doubtCreationLimiter } = require('../server');
 
 const mockUser = {
@@ -357,5 +361,115 @@ describe('Doubt Forum Remediation & Rate Limiting', () => {
       data: { status: 'CLOSED' },
     });
     expect(mockAwardForumAnswer).not.toHaveBeenCalled();
+  });
+
+  it('POST /api/doubt accepts multipart/form-data with short math doubt ("2+2=?") and 2 real PNG images, compresses to WebP via sharp, broadcasts notification, and triggers Sarvam AI hint', async () => {
+    const png1 = await sharp({
+      create: { width: 400, height: 300, channels: 3, background: { r: 220, g: 40, b: 40 } },
+    }).png().toBuffer();
+    const png2 = await sharp({
+      create: { width: 1600, height: 900, channels: 3, background: { r: 40, g: 120, b: 220 } },
+    }).png().toBuffer();
+
+    prisma.user.findMany.mockResolvedValue([{ clerkUserId: 'peer-clerk-2' }]);
+    generateStudyHint.mockResolvedValue({
+      hint: 'English: Add 2 and 2 to get 4.\nHindi: 2 और 2 जोड़ने पर 4 मिलता है।',
+      model: 'sarvam-30b',
+      usage: { total_tokens: 25 },
+      fallback: false,
+    });
+
+    let persistedImages = [];
+    prisma.doubtImage.createMany.mockImplementation(async ({ data }) => {
+      persistedImages = data;
+      return { count: data.length };
+    });
+
+    const createdId = '44444444-4444-4444-8444-444444444444';
+    prisma.doubt.create.mockResolvedValue({ id: createdId });
+    prisma.doubt.findUnique.mockImplementation(async () => makeDbDoubt({
+      id: createdId,
+      title: 'Addition issue',
+      content: '2+2=?',
+      primaryTag: '#Math',
+      images: persistedImages.map((img, idx) => ({
+        id: `img-${idx}`,
+        sortOrder: img.sortOrder,
+        mimeType: img.mimeType,
+        fileName: img.fileName,
+        width: img.width,
+        height: img.height,
+        sizeBytes: img.sizeBytes,
+        objectKey: img.objectKey,
+      })),
+    }));
+    prisma.doubt.update.mockResolvedValue({});
+
+    const res = await request(app)
+      .post('/api/doubt')
+      .set('Authorization', 'Bearer valid-test-token')
+      .field('title', 'Addition issue')
+      .field('content', '2+2=?')
+      .field('tag', '#Math')
+      .attach('images', png1, { filename: 'note1.png', contentType: 'image/png' })
+      .attach('images', png2, { filename: 'note2.png', contentType: 'image/png' });
+
+    expect(res.status).toBe(201);
+    expect(res.body.success).toBe(true);
+    expect(res.body.data.title).toBe('Addition issue');
+    expect(res.body.data.content).toBe('2+2=?');
+    expect(res.body.data.tag).toBe('#Math');
+    expect(res.body.data.images).toHaveLength(2);
+    expect(persistedImages).toHaveLength(2);
+
+    persistedImages.forEach((img) => {
+      expect(img.mimeType).toBe('image/webp');
+      expect(img.objectKey).toMatch(/^data:image\/webp;base64,/);
+      expect(img.width).toBeLessThanOrEqual(1200);
+      expect(img.sizeBytes).toBeGreaterThan(0);
+    });
+
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(broadcastToGlobal).toHaveBeenCalledWith(
+      'peer-clerk-2',
+      expect.objectContaining({
+        type: 'global_forum_doubt',
+        subType: 'new_doubt',
+        data: expect.objectContaining({
+          doubtId: createdId,
+          title: 'Addition issue',
+        }),
+      }),
+    );
+    expect(generateStudyHint).toHaveBeenCalledWith({
+      title: 'Addition issue',
+      content: '2+2=?',
+      tag: '#Math',
+    });
+    expect(mockEmitToUser).toHaveBeenCalledWith(
+      mockUser.id,
+      'doubt:hint_ready',
+      expect.objectContaining({
+        doubtId: createdId,
+        aiAssistStatus: 'generated',
+      }),
+    );
+  });
+
+  it('POST /api/doubt rejects disguised SVG/XSS payload uploaded as image/png with 415', async () => {
+    const svgBuffer = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+
+    const res = await request(app)
+      .post('/api/doubt')
+      .set('Authorization', 'Bearer valid-test-token')
+      .field('title', 'Addition issue')
+      .field('content', '2+2=?')
+      .field('tag', '#Math')
+      .attach('images', svgBuffer, { filename: 'xss.png', contentType: 'image/png' });
+
+    expect(res.status).toBe(415);
+    expect(res.body.success).toBe(false);
+    expect(prisma.doubt.create).not.toHaveBeenCalled();
   });
 });

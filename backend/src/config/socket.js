@@ -613,6 +613,11 @@ function emitToThread(threadId, event, payload) {
   io.to(threadRoom(threadId)).emit(event, payload);
 }
 
+function emitToAll(event, payload) {
+  if (!io) throw new Error('Socket.io server is not initialized');
+  io.emit(event, payload);
+}
+
 async function closeSocketServer() {
   activeUserSockets.clear();
   if (!io) return;
@@ -624,5 +629,6 @@ module.exports = {
   initSocketServer,
   emitToUser,
   emitToThread,
+  emitToAll,
   closeSocketServer,
 };
