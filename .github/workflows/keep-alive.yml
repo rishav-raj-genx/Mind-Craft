@@ -2,27 +2,47 @@ name: Render Backend Keep-Alive
 
 on:
   schedule:
-    # Runs every 12 minutes
-    - cron: '*/12 * * * *'
+    # Ping every 5 minutes to stay well under Render's 15-minute idle sleep threshold
+    # even when GitHub Actions scheduler queues are delayed.
+    - cron: '*/5 * * * *'
   workflow_dispatch:
+
+concurrency:
+  group: render-keep-alive
+  cancel-in-progress: false
 
 jobs:
   ping-health:
     name: Ping Health Endpoint
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - name: Ping Render Backend
+      - name: Ping Render Backend (with cold-start retries)
+        env:
+          HEALTH_URL: ${{ vars.BACKEND_HEALTH_URL || 'https://mind-craft-backend.onrender.com/health' }}
         run: |
-          echo "Pinging https://mind-craft-backend.onrender.com/health..."
-          HTTP_RESPONSE=$(curl -s -w "\n%{http_code}" --max-time 60 "https://mind-craft-backend.onrender.com/health")
-          HTTP_BODY=$(echo "$HTTP_RESPONSE" | sed '$d')
-          HTTP_STATUS=$(echo "$HTTP_RESPONSE" | tail -n1)
+          MAX_ATTEMPTS=5
+          SLEEP_SECONDS=10
 
-          echo "HTTP Status: $HTTP_STATUS"
-          echo "Response Body: $HTTP_BODY"
+          for ATTEMPT in $(seq 1 $MAX_ATTEMPTS); do
+            echo "Attempt $ATTEMPT/$MAX_ATTEMPTS: Pinging $HEALTH_URL..."
+            HTTP_RESPONSE=$(curl -sS --connect-timeout 15 --max-time 90 -w "\n%{http_code}" "$HEALTH_URL" || true)
+            HTTP_BODY=$(echo "$HTTP_RESPONSE" | sed '$d')
+            HTTP_STATUS=$(echo "$HTTP_RESPONSE" | tail -n1)
 
-          if [ "$HTTP_STATUS" -ne 200 ]; then
-            echo "Health check failed with status $HTTP_STATUS"
-            exit 1
-          fi
-          echo "Health check succeeded!"
+            echo "HTTP Status: ${HTTP_STATUS:-000}"
+            echo "Response Body: $HTTP_BODY"
+
+            if [ "$HTTP_STATUS" = "200" ]; then
+              echo "Health check succeeded on attempt $ATTEMPT!"
+              exit 0
+            fi
+
+            if [ "$ATTEMPT" -lt "$MAX_ATTEMPTS" ]; then
+              echo "Server may be waking from sleep (status ${HTTP_STATUS:-000}). Retrying in ${SLEEP_SECONDS}s..."
+              sleep "$SLEEP_SECONDS"
+            fi
+          done
+
+          echo "Health check failed after $MAX_ATTEMPTS attempts (last status: ${HTTP_STATUS:-000})."
+          exit 1
