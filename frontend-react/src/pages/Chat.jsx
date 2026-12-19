@@ -611,10 +611,13 @@ const Chat = () => {
     );
   }
 
-  // Upcoming sessions for this match
-  const upcomingSessions = sessions.filter(s => s.status === 'upcoming');
-  const pendingSessions = sessions.filter(s => s.status === 'pending');
-  const completedUnrated = sessions.filter(s => s.status === 'completed' && (!s.rating || s.rating === 0));
+  // Upcoming sessions for this match. The backend sends uppercase Prisma
+  // enum values (PENDING, UPCOMING, COMPLETED, ...), so normalize the case
+  // before comparing - otherwise every session card stays hidden.
+  const sessionStatus = (session) => String(session.status || '').toLowerCase();
+  const upcomingSessions = sessions.filter(s => sessionStatus(s) === 'upcoming');
+  const pendingSessions = sessions.filter(s => sessionStatus(s) === 'pending');
+  const completedUnrated = sessions.filter(s => sessionStatus(s) === 'completed' && (!s.rating || s.rating === 0));
 
   return (
     <div className="flex flex-col h-[calc(100vh-140px)] -mt-6 -mx-margin-mobile px-margin-mobile bg-white dark:bg-background-deep relative z-50">
