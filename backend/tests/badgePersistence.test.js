@@ -175,6 +175,30 @@ describe('20-Badge Inventory Alignment & UserBadge Persistence', () => {
     expect(result.badgeHistory).toEqual(history);
   });
 
+  it('counts rated sessions beyond the 20-session history limit for Top Rated level 4', async () => {
+    const sessions = Array.from({ length: 30 }, (_, index) => {
+      const learnerId = `learner-${index + 1}`;
+      return {
+        id: `session-${index + 1}`,
+        teacherId: mockUser.id,
+        learnerId,
+        status: 'COMPLETED',
+        scheduledFor: new Date(`2026-12-${String(20 - Math.floor(index / 10)).padStart(2, '0')}T10:00:00.000Z`),
+        title: 'Tutoring session',
+        duration: 60,
+        completionKey: JSON.stringify({ [`learner_${learnerId}`]: { rating: 5 } }),
+      };
+    });
+    mockPrisma.tutoringSession.findMany.mockResolvedValueOnce(sessions);
+
+    const result = await calculateBadges('clerk-badge-user', { persist: false });
+    const topRated = result.badges.find((badge) => badge.id === 'top_rated');
+
+    expect(result.metrics.ratedSessions).toBe(30);
+    expect(topRated).toMatchObject({ level: 4, currentValue: 30, isMaxed: true });
+    expect(result.sessionHistory).toHaveLength(20);
+  });
+
   it('recordBadgeEarned creates a UserBadge record accessible via getBadgeHistory', async () => {
     const ok = await recordBadgeEarned('clerk-badge-user', 'master_tutor', 'Master Tutor', 2);
     expect(ok).toBe(true);

@@ -244,22 +244,26 @@ async function getSessionMetrics(userId) {
   teacherSessions.forEach((s) => mateSet.add(s.learnerId));
   learnerSessions.forEach((s) => mateSet.add(s.teacherId));
 
-  let ratedSessionsCount = 0;
-  const recentSessions = sessions.slice(0, 20).map((s) => {
-    let sessionRating = 0;
-    if (s.completionKey) {
-      try {
-        const parsed = JSON.parse(s.completionKey);
-        const isTeacher = s.teacherId === userId;
-        const entry = isTeacher
-          ? (parsed[`learner_${s.learnerId}`] || (parsed.rating ? { rating: parsed.rating } : null))
-          : parsed[`teacher_${s.teacherId}`];
-        sessionRating = Number(entry?.rating) || 0;
-        if (sessionRating > 0) ratedSessionsCount += 1;
-      } catch (_e) {
-        sessionRating = 0;
-      }
+  const getSessionRating = (s) => {
+    if (!s.completionKey) return 0;
+    try {
+      const parsed = JSON.parse(s.completionKey);
+      const isTeacher = s.teacherId === userId;
+      const entry = isTeacher
+        ? (parsed[`learner_${s.learnerId}`] || (parsed.rating ? { rating: parsed.rating } : null))
+        : parsed[`teacher_${s.teacherId}`];
+      return Number(entry?.rating) || 0;
+    } catch (_e) {
+      return 0;
     }
+  };
+
+  const ratedSessionsCount = sessions.reduce(
+    (count, session) => count + (getSessionRating(session) > 0 ? 1 : 0),
+    0,
+  );
+  const recentSessions = sessions.slice(0, 20).map((s) => {
+    const sessionRating = getSessionRating(s);
     return {
       sessionId: s.id,
       skill: s.title || 'General',
