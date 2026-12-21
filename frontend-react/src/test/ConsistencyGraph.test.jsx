@@ -51,6 +51,49 @@ describe('ConsistencyGraph Component', () => {
     expect(screen.getByTestId('active-days-summary')).toHaveTextContent('2 active days in the past year');
   });
 
+  it('does not rebuild the calendar grid when callers pass fresh empty-array fallbacks', () => {
+    const streakData = { activeDates: [], activityDays: [] };
+    const dateFormatSpy = vi.spyOn(Date.prototype, 'toLocaleDateString');
+    const { rerender } = render(
+      <ConsistencyGraph activeDates={[]} activityDays={[]} streakData={streakData} />
+    );
+    const initialFormatCalls = dateFormatSpy.mock.calls.length;
+
+    rerender(
+      <ConsistencyGraph activeDates={[]} activityDays={[]} streakData={streakData} />
+    );
+
+    expect(initialFormatCalls).toBeGreaterThan(0);
+    expect(dateFormatSpy).toHaveBeenCalledTimes(initialFormatCalls);
+    dateFormatSpy.mockRestore();
+  });
+
+  it('snaps the initial scroll position to the latest week without smooth scrolling', () => {
+    const originalScrollTo = HTMLElement.prototype.scrollTo;
+    const originalScrollWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollWidth');
+    const scrollTo = vi.fn();
+    HTMLElement.prototype.scrollTo = scrollTo;
+    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', {
+      configurable: true,
+      get: () => 848,
+    });
+
+    try {
+      render(<ConsistencyGraph />);
+      const scrollContainer = document.querySelector('.overflow-x-auto');
+
+      expect(scrollTo).toHaveBeenCalledWith({ left: 848, behavior: 'auto' });
+      expect(scrollContainer.className).not.toContain('scroll-smooth');
+    } finally {
+      HTMLElement.prototype.scrollTo = originalScrollTo;
+      if (originalScrollWidth) {
+        Object.defineProperty(HTMLElement.prototype, 'scrollWidth', originalScrollWidth);
+      } else {
+        delete HTMLElement.prototype.scrollWidth;
+      }
+    }
+  });
+
   it('marks Dec 3 active at 2:30 AM IST (2026-12-02T21:00:00Z) and renders a single non-native hover tooltip', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-02T21:00:00.000Z'));
