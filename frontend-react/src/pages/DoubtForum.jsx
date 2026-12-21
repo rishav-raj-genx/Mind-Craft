@@ -1154,7 +1154,7 @@ const DoubtForum = () => {
                       <button
                         id={`upvote-${post.id}`}
                         type="button"
-                        disabled={toggleUpvote.isPending}
+                        disabled={toggleUpvote.isPending && toggleUpvote.variables === post.id}
                         onClick={() => handleUpvote(post.id)}
                         aria-label={`Upvote doubt (${post.upvotes || 0})`}
                         className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm font-semibold border transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
