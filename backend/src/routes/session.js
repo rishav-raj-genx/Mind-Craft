@@ -614,9 +614,10 @@ const handleCompleteSession = async (req, res, next) => {
 
     const result = await completeSession(targetSessionId);
     if (!result.alreadyCompleted) {
-      const actorUserId = req.user.id === session.teacherId || req.user.clerkUserId === session.teacher?.clerkUserId
-        ? session.teacherId
-        : session.learnerId;
+      const isTeacher =
+        Boolean(req.user?.id && req.user.id === session.teacherId) ||
+        Boolean(req.user?.clerkUserId && req.user.clerkUserId === session.teacher?.clerkUserId);
+      const actorUserId = isTeacher ? session.teacherId : session.learnerId;
       await emitSessionCardToThread({
         session: { ...session, id: targetSessionId, status: 'COMPLETED', completedAt: new Date() },
         eventType: 'complete',
@@ -668,7 +669,9 @@ const handleRateSession = async (req, res, next) => {
     }
 
     const isLearner = session.learner.clerkUserId === req.user.clerkUserId || session.learnerId === req.user.id;
-    const isTeacher = session.teacher.clerkUserId === req.user.clerkUserId || session.teacherId === req.user.id;
+    const isTeacher =
+      Boolean(req.user?.id && req.user.id === session.teacherId) ||
+      Boolean(req.user?.clerkUserId && req.user.clerkUserId === session.teacher?.clerkUserId);
 
     if (!isLearner && !isTeacher) {
       return res.status(403).json({ success: false, error: 'Only participants can rate this session' });
@@ -786,7 +789,9 @@ router.post('/:sessionId/cancel', requireAuth, async (req, res, next) => {
 
     const result = await cancelSession(sessionId);
 
-    const isTeacher = session.teacher.clerkUserId === req.user.clerkUserId || session.teacherId === req.user.id;
+    const isTeacher =
+      Boolean(req.user?.id && req.user.id === session.teacherId) ||
+      Boolean(req.user?.clerkUserId && req.user.clerkUserId === session.teacher?.clerkUserId);
     await emitSessionCardToThread({
       session: { ...session, id: sessionId, status: 'CANCELLED' },
       eventType: 'cancel',
@@ -840,7 +845,9 @@ router.get('/:sessionId/ics', requireAuth, async (req, res, next) => {
       });
     }
 
-    const isTeacher = session.teacher.clerkUserId === req.user.clerkUserId || session.teacherId === req.user.id;
+    const isTeacher =
+      Boolean(req.user?.id && req.user.id === session.teacherId) ||
+      Boolean(req.user?.clerkUserId && req.user.clerkUserId === session.teacher?.clerkUserId);
     const peer = isTeacher ? session.learner : session.teacher;
 
     const icsContent = generateIcsCalendar(session, peer?.name || 'Peer');
@@ -877,7 +884,9 @@ const handleExportCalendar = async (req, res, next) => {
       });
     }
 
-    const isTeacher = session.teacher.clerkUserId === req.user.clerkUserId || session.teacherId === req.user.id;
+    const isTeacher =
+      Boolean(req.user?.id && req.user.id === session.teacherId) ||
+      Boolean(req.user?.clerkUserId && req.user.clerkUserId === session.teacher?.clerkUserId);
     const peer = isTeacher ? session.learner : session.teacher;
 
     const peerName = peer?.name || 'Peer';

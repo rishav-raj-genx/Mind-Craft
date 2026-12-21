@@ -394,8 +394,9 @@ export const NotificationProvider = ({ children }) => {
         });
       }
 
-      if (data.eventType !== 'rated' && data.text) {
-        const eventTime = data.updatedAt ? new Date(data.updatedAt).getTime() : Date.now();
+      if (data.eventType !== 'book' && data.eventType !== 'rated' && data.text) {
+        const parsedTime = data.updatedAt ? new Date(data.updatedAt).getTime() : Date.now();
+        const eventTime = Number.isNaN(parsedTime) ? Date.now() : parsedTime;
         const resolvedSenderUid = data.senderUid || data.senderId;
         setThreads((prev) => {
           const existingIdx = prev.findIndex((t) => t.matchId === matchId);

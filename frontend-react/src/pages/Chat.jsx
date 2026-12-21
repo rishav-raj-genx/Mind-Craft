@@ -687,9 +687,44 @@ const Chat = () => {
     }
   };
 
+  const patchSessionCardInState = useCallback((sessionId, metadataPatch, sessionPatch = null) => {
+    if (!sessionId) return;
+    setMessages((prev) => prev.map((m) => {
+      if (m.messageType !== 'SESSION_CARD') return m;
+      const cardSessionId = m.sessionId || m.metadata?.sessionId;
+      if (cardSessionId !== sessionId) return m;
+      return {
+        ...m,
+        metadata: {
+          ...(m.metadata || {}),
+          ...metadataPatch,
+          updatedAt: Date.now(),
+        },
+      };
+    }));
+    if (sessionPatch) {
+      setSessions((prev) => prev.map((s) => (
+        s.sessionId === sessionId ? { ...s, ...sessionPatch } : s
+      )));
+    }
+  }, []);
+
   const handleRateSession = async (sessionId, rating, comment) => {
     try {
       await sessionService.rate(sessionId, rating, comment);
+      const targetCard = messages.find(
+        (m) => m.messageType === 'SESSION_CARD' && (m.sessionId === sessionId || m.metadata?.sessionId === sessionId),
+      );
+      const targetSession = sessions.find((s) => s.sessionId === sessionId);
+      const isTeacherForSession = Boolean(
+        (currentUser?.uid && (targetCard?.metadata?.teacherUid === currentUser.uid || targetSession?.teacherUid === currentUser.uid)) ||
+        (currentUser?.id && targetCard?.metadata?.teacherId === currentUser.id),
+      );
+      patchSessionCardInState(
+        sessionId,
+        isTeacherForSession ? { teacherRated: true } : { learnerRated: true },
+        { rating, ratingComment: comment },
+      );
       alert(`Rating submitted! You earned Mind Tokens! 🪙`);
       loadSessions();
     } catch (err) {
@@ -702,7 +737,17 @@ const Chat = () => {
     setSessionActionBusy((prev) => ({ ...prev, [sessionId]: action }));
     setSessionActionError((prev) => ({ ...prev, [sessionId]: null }));
     try {
-      await work();
+      const result = await work();
+      if (action === 'accept') {
+        const meetLink = result?.meetLink || '';
+        patchSessionCardInState(sessionId, { status: 'UPCOMING', meetLink }, { status: 'UPCOMING', meetLink });
+      } else if (action === 'reject') {
+        patchSessionCardInState(sessionId, { status: 'REJECTED', meetLink: '' }, { status: 'REJECTED', meetLink: '' });
+      } else if (action === 'cancel') {
+        patchSessionCardInState(sessionId, { status: 'CANCELLED', meetLink: '' }, { status: 'CANCELLED', meetLink: '' });
+      } else if (action === 'complete') {
+        patchSessionCardInState(sessionId, { status: 'COMPLETED', meetLink: '' }, { status: 'COMPLETED', meetLink: '' });
+      }
       loadSessions();
     } catch (err) {
       const msg = err?.response?.data?.error || err?.message || `Failed to ${action} session.`;
@@ -734,7 +779,14 @@ const Chat = () => {
     setSessionActionBusy((prev) => ({ ...prev, [sessionId]: 'reschedule' }));
     setSessionActionError((prev) => ({ ...prev, [sessionId]: null }));
     try {
-      await sessionService.reschedule(sessionId, scheduledAt, duration);
+      const res = await sessionService.reschedule(sessionId, scheduledAt, duration);
+      const nextScheduledAt = res?.data?.scheduledAt ?? scheduledAt;
+      const nextDuration = res?.data?.duration ?? duration;
+      patchSessionCardInState(
+        sessionId,
+        { scheduledAt: nextScheduledAt, duration: nextDuration },
+        { scheduledAt: nextScheduledAt, duration: nextDuration },
+      );
       loadSessions();
     } finally {
       setSessionActionBusy((prev) => {
@@ -1132,15 +1184,18 @@ const Chat = () => {
       </div>
 
       {/* Modals */}
-      <BookingModal
-        isOpen={showBookingModal}
-        onClose={() => setShowBookingModal(false)}
-        onBook={handleBookSession}
-        matchId={matchId}
-        currentUser={currentUser}
-        partnerId={partner?.uid}
-      />
+      {showBookingModal && (
+        <BookingModal
+          isOpen={showBookingModal}
+          onClose={() => setShowBookingModal(false)}
+          onBook={handleBookSession}
+          matchId={matchId}
+          currentUser={currentUser}
+          partnerId={partner?.uid}
+        />
+      )}
       <RatingModal
+        key={ratingSessionId || 'rating-closed'}
         isOpen={showRatingModal}
         onClose={() => { setShowRatingModal(false); setRatingSessionId(null); }}
         onSubmit={handleRateSession}

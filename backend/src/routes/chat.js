@@ -49,7 +49,7 @@ async function handleHistory(req, res, next) {
     const formatted = messages.map((m) => ({
       messageId: m.id,
       senderId: m.senderId,
-      senderUid: m.sender.clerkUserId,
+      senderUid: m.sender?.clerkUserId || '',
       text: m.text,
       messageType: m.messageType || 'TEXT',
       sessionId: m.sessionId || null,

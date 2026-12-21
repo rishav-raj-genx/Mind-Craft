@@ -856,5 +856,37 @@ describe('Session Lifecycle, Overlap, Reschedule, Calendar & Mutual Rating', () 
         expect.objectContaining({ sessionId: 'legacy-session-1', status: 'UPCOMING' }),
       );
     });
+
+    it('does not regress an already-UPCOMING SESSION_CARD if book emission runs late or out-of-order', async () => {
+      const { emitSessionCardToThread } = require('../src/services/sessionCardService');
+      const sessionObj = {
+        id: 'sess-order-1',
+        teacherId: 'tutor-1',
+        learnerId: 'learner-1',
+        threadId: THREAD_ID,
+        title: 'Databases',
+        mode: 'ONLINE',
+        status: 'UPCOMING',
+        scheduledFor: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        duration: 60,
+        teacher: mockState.users['tutor-1'],
+        learner: mockState.users['learner-1'],
+      };
+
+      await emitSessionCardToThread({ session: sessionObj, eventType: 'accept', actorUserId: 'tutor-1' });
+      expect(mockState.messages).toHaveLength(1);
+      expect(mockState.messages[0].metadata.status).toBe('UPCOMING');
+
+      mockEmitToThread.mockClear();
+      await emitSessionCardToThread({
+        session: { ...sessionObj, status: 'PENDING' },
+        eventType: 'book',
+        actorUserId: 'learner-1',
+      });
+
+      expect(mockState.messages).toHaveLength(1);
+      expect(mockState.messages[0].metadata.status).toBe('UPCOMING');
+      expect(mockEmitToThread).not.toHaveBeenCalled();
+    });
   });
 });

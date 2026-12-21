@@ -357,4 +357,51 @@ describe('Chat real-time SESSION_CARD integration', () => {
     fireEvent.click(screen.getByRole('button', { name: /Rate Session/i }));
     expect(screen.getByTestId('rating-modal')).toHaveTextContent('rating:sess-100');
   });
+
+  it('updates SESSION_CARD immediately on HTTP accept/complete even without a socket session:updated echo', async () => {
+    sessionService.acceptSession.mockResolvedValue({
+      success: true,
+      meetLink: 'https://meet.jit.si/MindCraft-11111111111111111111111111111111',
+    });
+    sessionService.complete.mockResolvedValue({ success: true });
+
+    renderChat();
+
+    await waitFor(() => {
+      expect(mockSocketHandlers['chat:message']).toBeDefined();
+    });
+
+    act(() => {
+      mockSocketHandlers['chat:message']({
+        messageId: 'card-msg-fallback',
+        clientMessageId: 'session-card-sess-fallback',
+        threadId: 'thread-1',
+        senderId: LEARNER.id,
+        senderUid: LEARNER.uid,
+        senderName: LEARNER.name,
+        text: 'Session request: System Design',
+        messageType: 'SESSION_CARD',
+        sessionId: 'sess-fallback',
+        metadata: { ...baseMetadata, sessionId: 'sess-fallback' },
+        createdAt: new Date().toISOString(),
+      });
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: /Accept/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('session-chat-card')).toHaveAttribute('data-session-status', 'UPCOMING');
+    });
+    expect(screen.getByRole('link', { name: /Join Meet/i })).toHaveAttribute(
+      'href',
+      'https://meet.jit.si/MindCraft-11111111111111111111111111111111',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Complete/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('session-chat-card')).toHaveAttribute('data-session-status', 'COMPLETED');
+    });
+    expect(screen.queryByRole('link', { name: /Join Meet/i })).not.toBeInTheDocument();
+  });
 });

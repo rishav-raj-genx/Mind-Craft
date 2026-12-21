@@ -2,6 +2,20 @@ const { prisma } = require('../config/prisma');
 const socketConfig = require('../config/socket');
 const { getSessionMeetLink } = require('./calendarExport');
 
+const sessionCardLocks = new Map();
+
+function runWithSessionLock(sessionId, work) {
+  const prev = sessionCardLocks.get(sessionId) || Promise.resolve();
+  const next = prev.catch(() => {}).then(work);
+  const tracked = next.finally(() => {
+    if (sessionCardLocks.get(sessionId) === tracked) {
+      sessionCardLocks.delete(sessionId);
+    }
+  });
+  sessionCardLocks.set(sessionId, tracked);
+  return tracked;
+}
+
 function parseRatingFlags(completionKey, session) {
   if (!completionKey) {
     return { learnerRated: false, teacherRated: false };
@@ -117,157 +131,163 @@ async function emitSessionCardToThread({ session, eventType, actorUserId = null 
     return null;
   }
 
-  const threadId = session.threadId;
-  const shouldUpdateThreadPreview = eventType !== 'rated';
-  const now = new Date();
-  const metadata = buildSessionCardMetadata(session, eventType);
-  const text = buildSessionCardText(eventType, metadata);
-  const { senderId, senderUid, senderName } = resolveActor(session, eventType, actorUserId);
+  return runWithSessionLock(session.id, async () => {
+    const threadId = session.threadId;
+    const shouldUpdateThreadPreview = eventType !== 'rated';
+    const now = new Date();
+    const metadata = buildSessionCardMetadata(session, eventType);
+    const text = buildSessionCardText(eventType, metadata);
+    const { senderId, senderUid, senderName } = resolveActor(session, eventType, actorUserId);
 
-  if (!senderId) return null;
+    if (!senderId) return null;
 
-  try {
-    if (typeof prisma.chatThread?.findUnique === 'function') {
-      const thread = await prisma.chatThread.findUnique({
-        where: { id: threadId },
-        select: { id: true },
-      });
-      if (!thread) return null;
-    }
+    try {
+      if (typeof prisma.chatThread?.findUnique === 'function') {
+        const thread = await prisma.chatThread.findUnique({
+          where: { id: threadId },
+          select: { id: true },
+        });
+        if (!thread) return null;
+      }
 
-    const findExistingCard = () => prisma.chatMessage.findFirst({
-      where: {
-        threadId,
-        sessionId: session.id,
-        messageType: 'SESSION_CARD',
-        deletedAt: null,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-
-    const updateExistingCard = async (existingCard) => {
-      if (typeof prisma.chatMessage?.update !== 'function') return existingCard;
-      return prisma.chatMessage.update({
-        where: { id: existingCard.id },
-        data: {
-          text,
-          metadata,
-          ...(eventType === 'rated' ? {} : { editedAt: now }),
+      const findExistingCard = () => prisma.chatMessage.findFirst({
+        where: {
+          threadId,
+          sessionId: session.id,
+          messageType: 'SESSION_CARD',
+          deletedAt: null,
         },
+        orderBy: { createdAt: 'desc' },
       });
-    };
 
-    let message = await findExistingCard();
-    let isCreated = false;
-
-    if (message) {
-      message = await updateExistingCard(message);
-    } else {
-      const clientMessageId = `session-card-${session.id}`;
-      try {
-        message = await prisma.chatMessage.create({
+      const updateExistingCard = async (existingCard) => {
+        if (typeof prisma.chatMessage?.update !== 'function') return existingCard;
+        return prisma.chatMessage.update({
+          where: { id: existingCard.id },
           data: {
-            threadId,
-            senderId,
-            clientMessageId,
             text,
-            messageType: 'SESSION_CARD',
-            sessionId: session.id,
             metadata,
-            createdAt: now,
+            ...(eventType === 'rated' ? {} : { editedAt: now }),
           },
         });
-        isCreated = true;
-      } catch (createErr) {
-        if (createErr?.code === 'P2002') {
-          const raced = await findExistingCard();
-          if (raced) {
-            message = await updateExistingCard(raced);
+      };
+
+      let message = await findExistingCard();
+      let isCreated = false;
+
+      if (message) {
+        const existingStatus = String(message.metadata?.status || '').toUpperCase();
+        if (eventType === 'book' && existingStatus && existingStatus !== 'PENDING') {
+          return { message, isCreated: false, metadata: message.metadata };
+        }
+        message = await updateExistingCard(message);
+      } else {
+        const clientMessageId = `session-card-${session.id}`;
+        try {
+          message = await prisma.chatMessage.create({
+            data: {
+              threadId,
+              senderId,
+              clientMessageId,
+              text,
+              messageType: 'SESSION_CARD',
+              sessionId: session.id,
+              metadata,
+              createdAt: now,
+            },
+          });
+          isCreated = true;
+        } catch (createErr) {
+          if (createErr?.code === 'P2002') {
+            const raced = await findExistingCard();
+            if (raced) {
+              message = await updateExistingCard(raced);
+            } else {
+              throw createErr;
+            }
           } else {
             throw createErr;
           }
-        } else {
-          throw createErr;
         }
       }
-    }
 
-    if (shouldUpdateThreadPreview) {
-      if (typeof prisma.chatThread?.updateMany === 'function') {
-        await prisma.chatThread.updateMany({
-          where: { id: threadId },
-          data: {
-            lastMessage: text,
-            lastMessageAt: now,
-            lastSenderId: senderId,
-            updatedAt: now,
-          },
-        });
-      } else if (typeof prisma.chatThread?.update === 'function') {
-        await prisma.chatThread.update({
-          where: { id: threadId },
-          data: {
-            lastMessage: text,
-            lastMessageAt: now,
-            lastSenderId: senderId,
-          },
-        });
-      }
-    }
-
-    const createdAtIso = (message.createdAt instanceof Date
-      ? message.createdAt
-      : new Date(message.createdAt || now)).toISOString();
-
-    const messagePayload = {
-      messageId: message.id,
-      clientMessageId: message.clientMessageId || `session-card-${session.id}`,
-      threadId,
-      senderId: message.senderId || senderId,
-      senderUid,
-      senderName,
-      text,
-      messageType: 'SESSION_CARD',
-      sessionId: session.id,
-      metadata,
-      status: 'sent',
-      createdAt: createdAtIso,
-      isEdited: Boolean(message.editedAt),
-    };
-
-    const sessionUpdatePayload = {
-      threadId,
-      matchId: threadId,
-      messageId: message.id,
-      sessionId: session.id,
-      senderId: message.senderId || senderId,
-      senderUid,
-      senderName,
-      messageType: 'SESSION_CARD',
-      eventType,
-      status: metadata.status,
-      text,
-      metadata,
-      createdAt: createdAtIso,
-      updatedAt: now.toISOString(),
-    };
-
-    if (typeof socketConfig.emitToThread === 'function') {
-      try {
-        if (isCreated) {
-          socketConfig.emitToThread(threadId, 'chat:message', messagePayload);
+      if (shouldUpdateThreadPreview) {
+        if (typeof prisma.chatThread?.updateMany === 'function') {
+          await prisma.chatThread.updateMany({
+            where: { id: threadId },
+            data: {
+              lastMessage: text,
+              lastMessageAt: now,
+              lastSenderId: senderId,
+              updatedAt: now,
+            },
+          });
+        } else if (typeof prisma.chatThread?.update === 'function') {
+          await prisma.chatThread.update({
+            where: { id: threadId },
+            data: {
+              lastMessage: text,
+              lastMessageAt: now,
+              lastSenderId: senderId,
+            },
+          });
         }
-        socketConfig.emitToThread(threadId, 'session:updated', sessionUpdatePayload);
-      } catch (_socketErr) {
-        // Gracefully ignore when Socket.io server is not initialized
       }
-    }
 
-    return { message, isCreated, metadata };
-  } catch (err) {
-    console.warn('[SessionCard] Failed to emit session card to thread:', err?.message || err);
-    return null;
-  }
+      const createdAtIso = (message.createdAt instanceof Date
+        ? message.createdAt
+        : new Date(message.createdAt || now)).toISOString();
+
+      const messagePayload = {
+        messageId: message.id,
+        clientMessageId: message.clientMessageId || `session-card-${session.id}`,
+        threadId,
+        senderId: message.senderId || senderId,
+        senderUid,
+        senderName,
+        text,
+        messageType: 'SESSION_CARD',
+        sessionId: session.id,
+        metadata,
+        status: 'sent',
+        createdAt: createdAtIso,
+        isEdited: Boolean(message.editedAt),
+      };
+
+      const sessionUpdatePayload = {
+        threadId,
+        matchId: threadId,
+        messageId: message.id,
+        sessionId: session.id,
+        senderId: message.senderId || senderId,
+        senderUid,
+        senderName,
+        messageType: 'SESSION_CARD',
+        eventType,
+        status: metadata.status,
+        text,
+        metadata,
+        createdAt: createdAtIso,
+        updatedAt: now.toISOString(),
+      };
+
+      if (typeof socketConfig.emitToThread === 'function') {
+        try {
+          if (isCreated) {
+            socketConfig.emitToThread(threadId, 'chat:message', messagePayload);
+          }
+          socketConfig.emitToThread(threadId, 'session:updated', sessionUpdatePayload);
+        } catch (_socketErr) {
+          // Gracefully ignore when Socket.io server is not initialized
+        }
+      }
+
+      return { message, isCreated, metadata };
+    } catch (err) {
+      console.warn('[SessionCard] Failed to emit session card to thread:', err?.message || err);
+      return null;
+    }
+  });
 }
 
 module.exports = {
