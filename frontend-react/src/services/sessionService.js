@@ -6,13 +6,14 @@ export const sessionService = {
    * Book a new tutoring session.
    * POST /api/session/book
    */
-  book: async ({ matchId, teacherUid, learnerUid, skill, scheduledAt, mode, meetLink, location, notes }) => {
+  book: async ({ matchId, teacherUid, learnerUid, skill, scheduledAt, duration, mode, meetLink, location, notes }) => {
     const response = await api.post('/session/book', {
       matchId,
       teacherUid,
       learnerUid,
       skill,
       scheduledAt,
+      ...(duration ? { duration } : {}),
       mode: mode || 'Online',
       meetLink: meetLink || '',
       location: location || '',
@@ -73,8 +74,12 @@ export const sessionService = {
    * Reschedule a pending or upcoming session.
    * PATCH /api/session/:sessionId/reschedule
    */
-  reschedule: async (sessionId, scheduledAt) => {
-    const response = await api.patch(`/session/${sessionId}/reschedule`, { scheduledAt });
+  reschedule: async (sessionId, scheduledAt, duration = undefined) => {
+    const payload = { scheduledAt };
+    if (duration !== undefined && duration !== null) {
+      payload.duration = duration;
+    }
+    const response = await api.patch(`/session/${sessionId}/reschedule`, payload);
     return response.data;
   },
 

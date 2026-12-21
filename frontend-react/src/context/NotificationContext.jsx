@@ -290,6 +290,9 @@ export const NotificationProvider = ({ children }) => {
           senderId: message.senderId,
           senderName: message.senderName,
           text: message.text,
+          messageType: message.messageType || 'TEXT',
+          sessionId: message.sessionId || null,
+          metadata: message.metadata || null,
           timestamp: new Date(message.createdAt).getTime(),
         });
       }
@@ -375,6 +378,39 @@ export const NotificationProvider = ({ children }) => {
     socket.on('message_deleted', (data) => {
       const listener = chatListeners.current.get(data.matchId);
       if (listener) listener({ type: 'message_deleted', ...data });
+    });
+
+    socket.on('session:updated', (data) => {
+      if (!isMounted || !data) return;
+      const matchId = data.threadId || data.matchId;
+      if (!matchId) return;
+
+      const listener = chatListeners.current.get(matchId);
+      if (listener) {
+        listener({
+          type: 'session_updated',
+          ...data,
+          matchId,
+        });
+      }
+
+      if (data.eventType !== 'rated' && data.text) {
+        const eventTime = data.updatedAt ? new Date(data.updatedAt).getTime() : Date.now();
+        const resolvedSenderUid = data.senderUid || data.senderId;
+        setThreads((prev) => {
+          const existingIdx = prev.findIndex((t) => t.matchId === matchId);
+          if (existingIdx === -1) return prev;
+          const updated = [...prev];
+          const thread = updated.splice(existingIdx, 1)[0];
+          updated.unshift({
+            ...thread,
+            lastMessage: data.text,
+            lastMessageTime: eventTime,
+            lastMessageSender: resolvedSenderUid,
+          });
+          return updated;
+        });
+      }
     });
 
     socket.on('presence:changed', (data) => {

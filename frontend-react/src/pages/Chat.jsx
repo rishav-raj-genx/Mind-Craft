@@ -14,8 +14,12 @@ import { getSafeHttpsUrl, getSafeMediaUrl, getSafeWebUrl } from '../utils/urlSaf
 import { getChatSessionBanners } from '../utils/chatSessions';
 
 import RatingModal from '../components/RatingModal';
+import SessionChatCard from '../components/SessionChatCard';
 
 const MAX_CHAT_MESSAGE_LENGTH = 4000;
+
+const getDefaultSessionStart = () =>
+  new Date(Math.ceil((Date.now() + 60 * 60 * 1000) / 900000) * 900000);
 
 const getMessageTime = (timestamp) => Number(timestamp || Date.now());
 
@@ -46,7 +50,7 @@ const isMessageSeen = (msg) => msg.read || msg.status === 'read';
 // ── Session Booking Modal ───────────────────────────────────────────────
 const BookingModal = ({ isOpen, onClose, onBook, matchId, currentUser, partnerId }) => {
   const [skill, setSkill] = useState('');
-  const [scheduledAt, setScheduledAt] = useState(new Date());
+  const [scheduledAt, setScheduledAt] = useState(getDefaultSessionStart);
   const [duration, setDuration] = useState(60);
   const [mode, setMode] = useState('Online');
   const [notes, setNotes] = useState('');
@@ -167,6 +171,97 @@ const BookingModal = ({ isOpen, onClose, onBook, matchId, currentUser, partnerId
   );
 };
 
+// ── Session Reschedule Modal ────────────────────────────────────────────
+const RescheduleModal = ({ session, onClose, onSubmit }) => {
+  const [scheduledAt, setScheduledAt] = useState(() => (
+    session?.scheduledAt && new Date(session.scheduledAt).getTime() > Date.now()
+      ? new Date(session.scheduledAt)
+      : getDefaultSessionStart()
+  ));
+  const [duration, setDuration] = useState(Number(session?.duration) || 60);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  if (!session) return null;
+
+  const handleSave = async () => {
+    if (!scheduledAt || Number.isNaN(scheduledAt.getTime()) || scheduledAt.getTime() <= Date.now()) {
+      setError('Please pick a future date and time.');
+      return;
+    }
+    setError('');
+    setSaving(true);
+    try {
+      await onSubmit(session.sessionId, scheduledAt.getTime(), duration);
+      onClose();
+    } catch (err) {
+      setError(err?.response?.data?.error || err?.message || 'Failed to reschedule session.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+      <div className="bg-white dark:bg-surface-container rounded-3xl p-6 max-w-sm w-full shadow-2xl border border-gray-200 dark:border-surface-raised relative">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close reschedule modal"
+          className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 dark:hover:text-on-surface transition-colors"
+        >
+          <X size={20} />
+        </button>
+        <h3 className="font-headline-md text-lg text-gray-900 dark:text-on-surface mb-1">Reschedule Session</h3>
+        <p className="text-xs text-gray-500 dark:text-on-surface-variant mb-5">{session.skill}</p>
+
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-col relative z-[200]">
+            <label className="block font-label-md text-label-md text-gray-700 dark:text-on-surface-variant mb-1.5">New Date & Time</label>
+            <DatePicker
+              selected={scheduledAt}
+              onChange={(date) => setScheduledAt(date)}
+              showTimeSelect
+              dateFormat="MMMM d, yyyy h:mm aa"
+              className="w-full bg-gray-50 dark:bg-surface-raised border border-gray-200 dark:border-outline-variant rounded-xl py-3 px-4 text-sm text-gray-900 dark:text-on-surface focus:outline-none focus:border-focus-purple"
+              minDate={new Date()}
+            />
+          </div>
+
+          <div>
+            <label className="block font-label-md text-label-md text-gray-700 dark:text-on-surface-variant mb-1.5">Duration (mins)</label>
+            <select
+              value={duration}
+              onChange={(e) => setDuration(Number(e.target.value))}
+              className="w-full bg-gray-50 dark:bg-surface-raised border border-gray-200 dark:border-outline-variant rounded-xl py-3 px-4 text-sm text-gray-900 dark:text-on-surface focus:outline-none focus:border-focus-purple appearance-none"
+            >
+              <option value={30}>30 mins</option>
+              <option value={60}>1 hour</option>
+              <option value={90}>1.5 hours</option>
+              <option value={120}>2 hours</option>
+            </select>
+          </div>
+
+          {error && (
+            <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+              {error}
+            </p>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={handleSave}
+          disabled={saving || !scheduledAt}
+          className="w-full mt-6 py-3 rounded-full font-label-lg text-sm font-semibold bg-focus-purple text-white hover:bg-purple-600 transition disabled:opacity-60"
+        >
+          {saving ? 'Saving...' : 'Save New Time'}
+        </button>
+      </div>
+    </div>
+  );
+};
+
 // ── Main Chat Component ─────────────────────────────────────────────────
 const Chat = () => {
   const { matchId } = useParams();
@@ -217,7 +312,10 @@ const Chat = () => {
   const [showBookingModal, setShowBookingModal] = useState(false);
   const [showRatingModal, setShowRatingModal] = useState(false);
   const [ratingSessionId, setRatingSessionId] = useState(null);
+  const [rescheduleSession, setRescheduleSession] = useState(null);
   const [calendarLoading, setCalendarLoading] = useState({});
+  const [sessionActionBusy, setSessionActionBusy] = useState({});
+  const [sessionActionError, setSessionActionError] = useState({});
   
   // Edit/Delete state
   const [longPressMsgId, setLongPressMsgId] = useState(null);
@@ -318,7 +416,80 @@ const Chat = () => {
         return;
       }
 
+      if (data.type === 'session_updated') {
+        const meta = data.metadata || null;
+        const cardSessionId = data.sessionId || meta?.sessionId || null;
+        const cardTimestamp = data.createdAt
+          ? new Date(data.createdAt).getTime()
+          : (data.updatedAt ? new Date(data.updatedAt).getTime() : Date.now());
+        const updatedCard = {
+          id: data.messageId,
+          messageId: data.messageId,
+          senderUid: data.senderUid,
+          senderId: data.senderId,
+          senderName: data.senderName,
+          text: data.text,
+          messageType: 'SESSION_CARD',
+          sessionId: cardSessionId,
+          metadata: meta,
+          timestamp: cardTimestamp,
+          read: true,
+          isEdited: data.eventType !== 'book' && data.eventType !== 'rated',
+        };
+
+        setMessages((prev) => {
+          const idx = prev.findIndex(
+            (m) =>
+              (data.messageId && (m.id === data.messageId || m.messageId === data.messageId)) ||
+              (cardSessionId && m.messageType === 'SESSION_CARD' && (m.sessionId === cardSessionId || m.metadata?.sessionId === cardSessionId)),
+          );
+          if (idx !== -1) {
+            const next = [...prev];
+            next[idx] = {
+              ...next[idx],
+              ...updatedCard,
+              id: next[idx].id || updatedCard.id,
+              messageId: next[idx].messageId || updatedCard.messageId,
+              timestamp: next[idx].timestamp || updatedCard.timestamp,
+            };
+            return next;
+          }
+          return [...prev, updatedCard];
+        });
+
+        if (meta && cardSessionId) {
+          const isTeacherForCard = currentUser?.uid === meta.teacherUid || currentUser?.id === meta.teacherId;
+          const callerRated = isTeacherForCard ? Boolean(meta.teacherRated) : Boolean(meta.learnerRated);
+          setSessions((prev) => {
+            const existingIdx = prev.findIndex((s) => s.sessionId === cardSessionId);
+            const merged = {
+              ...(existingIdx !== -1 ? prev[existingIdx] : {}),
+              sessionId: cardSessionId,
+              matchId: meta.matchId || matchId,
+              teacherUid: meta.teacherUid || prev[existingIdx]?.teacherUid,
+              learnerUid: meta.learnerUid || prev[existingIdx]?.learnerUid,
+              skill: meta.skill || prev[existingIdx]?.skill,
+              scheduledAt: meta.scheduledAt ?? prev[existingIdx]?.scheduledAt,
+              duration: meta.duration ?? prev[existingIdx]?.duration,
+              mode: meta.mode || prev[existingIdx]?.mode,
+              meetLink: meta.meetLink ?? '',
+              status: meta.status || prev[existingIdx]?.status,
+              rating: callerRated ? Math.max(Number(prev[existingIdx]?.rating) || 0, 1) : (prev[existingIdx]?.rating || 0),
+            };
+            if (existingIdx !== -1) {
+              const next = [...prev];
+              next[existingIdx] = merged;
+              return next;
+            }
+            return [...prev, merged];
+          });
+        }
+        return;
+      }
+
       if (data.type === 'message') {
+        const messageType = data.messageType || 'TEXT';
+        const sessionId = data.sessionId || data.metadata?.sessionId || null;
         const incoming = {
           id: data.messageId,
           messageId: data.messageId,
@@ -327,6 +498,9 @@ const Chat = () => {
           senderId: data.senderId,
           senderName: data.senderName,
           text: data.text,
+          messageType,
+          sessionId,
+          metadata: data.metadata || null,
           timestamp: data.timestamp,
           read: data.read || false,
           isEdited: data.isEdited || false,
@@ -340,8 +514,37 @@ const Chat = () => {
             return updated;
           }
           if (prev.some(m => m.id === incoming.id || m.messageId === incoming.messageId)) return prev;
+          if (messageType === 'SESSION_CARD' && sessionId) {
+            const cardIdx = prev.findIndex(
+              m => m.messageType === 'SESSION_CARD' && (m.sessionId === sessionId || m.metadata?.sessionId === sessionId),
+            );
+            if (cardIdx !== -1) {
+              const updated = [...prev];
+              updated[cardIdx] = { ...updated[cardIdx], ...incoming };
+              return updated;
+            }
+          }
           return [...prev, incoming];
         });
+
+        if (messageType === 'SESSION_CARD' && incoming.metadata && sessionId) {
+          setSessions((prev) => {
+            if (prev.some((s) => s.sessionId === sessionId)) return prev;
+            return [...prev, {
+              sessionId,
+              matchId: incoming.metadata.matchId || matchId,
+              teacherUid: incoming.metadata.teacherUid,
+              learnerUid: incoming.metadata.learnerUid,
+              skill: incoming.metadata.skill,
+              scheduledAt: incoming.metadata.scheduledAt,
+              duration: incoming.metadata.duration,
+              mode: incoming.metadata.mode,
+              meetLink: incoming.metadata.meetLink || '',
+              status: incoming.metadata.status,
+              rating: 0,
+            }];
+          });
+        }
         
         setIsTyping(false);
         if (incoming.senderUid !== currentUser.uid && incoming.senderId !== currentUser.uid) {
@@ -495,6 +698,53 @@ const Chat = () => {
     }
   };
 
+  const runSessionCardAction = async (sessionId, action, work) => {
+    setSessionActionBusy((prev) => ({ ...prev, [sessionId]: action }));
+    setSessionActionError((prev) => ({ ...prev, [sessionId]: null }));
+    try {
+      await work();
+      loadSessions();
+    } catch (err) {
+      const msg = err?.response?.data?.error || err?.message || `Failed to ${action} session.`;
+      setSessionActionError((prev) => ({ ...prev, [sessionId]: msg }));
+    } finally {
+      setSessionActionBusy((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+    }
+  };
+
+  const handleAcceptSession = (sessionId) =>
+    runSessionCardAction(sessionId, 'accept', () => sessionService.acceptSession(sessionId));
+
+  const handleRejectSession = (sessionId) =>
+    runSessionCardAction(sessionId, 'reject', () => sessionService.rejectSession(sessionId));
+
+  const handleCancelSession = (sessionId) => {
+    if (!window.confirm('Cancel this session?')) return;
+    runSessionCardAction(sessionId, 'cancel', () => sessionService.cancel(sessionId));
+  };
+
+  const handleCompleteSession = (sessionId) =>
+    runSessionCardAction(sessionId, 'complete', () => sessionService.complete(sessionId));
+
+  const handleRescheduleSubmit = async (sessionId, scheduledAt, duration) => {
+    setSessionActionBusy((prev) => ({ ...prev, [sessionId]: 'reschedule' }));
+    setSessionActionError((prev) => ({ ...prev, [sessionId]: null }));
+    try {
+      await sessionService.reschedule(sessionId, scheduledAt, duration);
+      loadSessions();
+    } finally {
+      setSessionActionBusy((prev) => {
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+    }
+  };
+
   // ── No matchId — show threads list ─────────────────────────────────
   if (!matchId) {
     const chatableUsers = [...(globalData?.topMates || []), ...(globalData?.followedUsers || [])].filter((v, i, a) => a.findIndex(t => (t.uid === v.uid)) === i); // Unique users
@@ -612,8 +862,15 @@ const Chat = () => {
     );
   }
 
-  // Upcoming sessions for this match
-  const { upcomingSessions, pendingSessions, completedUnrated } = getChatSessionBanners(sessions);
+  // Upcoming sessions for this match (skip banners already rendered as inline SESSION_CARD messages)
+  const cardSessionIds = new Set(
+    messages
+      .filter((m) => m.messageType === 'SESSION_CARD' && (m.sessionId || m.metadata?.sessionId))
+      .map((m) => m.sessionId || m.metadata?.sessionId),
+  );
+  const { upcomingSessions, pendingSessions, completedUnrated } = getChatSessionBanners(
+    sessions.filter((s) => !cardSessionIds.has(s.sessionId)),
+  );
 
   return (
     <div className="flex flex-col h-[calc(100vh-140px)] -mt-6 -mx-margin-mobile px-margin-mobile bg-white dark:bg-background-deep relative z-50">
@@ -728,6 +985,36 @@ const Chat = () => {
           const isMine = msg.senderUid === currentUser.uid || msg.senderId === currentUser.uid;
           const previous = messages[idx - 1];
           const showDivider = !previous || !sameMessageDay(previous.timestamp, msg.timestamp);
+          if (msg.messageType === 'SESSION_CARD') {
+            const cardSessionId = msg.sessionId || msg.metadata?.sessionId || '';
+            const linkedSession = cardSessionId
+              ? (sessions.find((s) => s.sessionId === cardSessionId) || null)
+              : null;
+            return (
+              <div key={msg.id || msg.messageId || idx} className="contents">
+                {showDivider && (
+                  <div className="text-center font-label-md text-gray-400 my-4 text-xs">
+                    {formatDateDivider(msg.timestamp)}
+                  </div>
+                )}
+                <SessionChatCard
+                  message={msg}
+                  session={linkedSession}
+                  currentUser={currentUser}
+                  busyAction={calendarLoading[cardSessionId] ? 'calendar' : (sessionActionBusy[cardSessionId] || null)}
+                  error={sessionActionError[cardSessionId] || null}
+                  onAccept={handleAcceptSession}
+                  onReject={handleRejectSession}
+                  onReschedule={(cardData) => setRescheduleSession(cardData)}
+                  onCancel={handleCancelSession}
+                  onComplete={handleCompleteSession}
+                  onExportCalendar={handleExportCalendar}
+                  onRate={(id) => { setRatingSessionId(id); setShowRatingModal(true); }}
+                  formattedTime={formatMessageTime(msg.timestamp)}
+                />
+              </div>
+            );
+          }
           return (
             <div key={msg.id || msg.messageId || idx} className="contents">
               {showDivider && (
@@ -858,6 +1145,12 @@ const Chat = () => {
         onClose={() => { setShowRatingModal(false); setRatingSessionId(null); }}
         onSubmit={handleRateSession}
         sessionId={ratingSessionId}
+      />
+      <RescheduleModal
+        key={rescheduleSession?.sessionId || 'reschedule-closed'}
+        session={rescheduleSession}
+        onClose={() => setRescheduleSession(null)}
+        onSubmit={handleRescheduleSubmit}
       />
     </div>
   );

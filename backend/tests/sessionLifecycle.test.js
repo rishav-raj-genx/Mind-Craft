@@ -5,7 +5,17 @@ jest.mock('@clerk/express', () => ({
 const mockState = {
   users: {},
   sessions: [],
+  threads: {},
+  messages: [],
 };
+
+const mockEmitToThread = jest.fn();
+const mockEmitToUser = jest.fn();
+
+jest.mock('../src/config/socket', () => ({
+  emitToThread: (...args) => mockEmitToThread(...args),
+  emitToUser: (...args) => mockEmitToUser(...args),
+}));
 
 const mockPrisma = {
   user: {
@@ -30,9 +40,68 @@ const mockPrisma = {
     update: jest.fn(async ({ where, data }) => {
       const existing = mockState.users[where.id];
       if (!existing) throw new Error('User not found');
-      mockState.users[where.id] = { ...existing, ...data };
+      const next = { ...existing };
+      Object.entries(data).forEach(([key, value]) => {
+        if (value && typeof value === 'object' && typeof value.increment === 'number') {
+          next[key] = (Number(next[key]) || 0) + value.increment;
+        } else {
+          next[key] = value;
+        }
+      });
+      mockState.users[where.id] = next;
       return mockState.users[where.id];
     }),
+  },
+  chatThread: {
+    findUnique: jest.fn(async ({ where }) => {
+      const found = mockState.threads[where.id];
+      return found ? { ...found } : null;
+    }),
+    updateMany: jest.fn(async ({ where, data }) => {
+      const found = mockState.threads[where.id];
+      if (!found) return { count: 0 };
+      mockState.threads[where.id] = { ...found, ...data };
+      return { count: 1 };
+    }),
+    update: jest.fn(async ({ where, data }) => {
+      const found = mockState.threads[where.id];
+      if (!found) throw new Error('Thread not found');
+      mockState.threads[where.id] = { ...found, ...data };
+      return mockState.threads[where.id];
+    }),
+  },
+  chatMessage: {
+    findFirst: jest.fn(async ({ where = {} }) => {
+      const matches = mockState.messages.filter((m) => {
+        if (where.threadId && m.threadId !== where.threadId) return false;
+        if (where.sessionId && m.sessionId !== where.sessionId) return false;
+        if (where.messageType && m.messageType !== where.messageType) return false;
+        if (where.deletedAt === null && m.deletedAt) return false;
+        return true;
+      });
+      return matches.length > 0 ? { ...matches[matches.length - 1] } : null;
+    }),
+    create: jest.fn(async ({ data }) => {
+      const created = {
+        id: `msg-${mockState.messages.length + 1}`,
+        editedAt: null,
+        deletedAt: null,
+        createdAt: data.createdAt || new Date(),
+        ...data,
+      };
+      mockState.messages.push(created);
+      return { ...created };
+    }),
+    update: jest.fn(async ({ where, data }) => {
+      const idx = mockState.messages.findIndex((m) => m.id === where.id);
+      if (idx === -1) throw new Error('Message not found');
+      mockState.messages[idx] = { ...mockState.messages[idx], ...data };
+      return { ...mockState.messages[idx] };
+    }),
+  },
+  tokenTransaction: {
+    findFirst: jest.fn().mockResolvedValue(null),
+    create: jest.fn(),
   },
   tutoringSession: {
     findUnique: jest.fn(async ({ where }) => {
@@ -99,6 +168,17 @@ const mockPrisma = {
         teacher: mockState.users[mockState.sessions[idx].teacherId],
         learner: mockState.users[mockState.sessions[idx].learnerId],
       };
+    }),
+    updateMany: jest.fn(async ({ where = {}, data = {} }) => {
+      let count = 0;
+      mockState.sessions = mockState.sessions.map((s) => {
+        if (where.id && s.id !== where.id) return s;
+        if (where.status && typeof where.status === 'string' && s.status !== where.status) return s;
+        if (where.status?.notIn && where.status.notIn.includes(s.status)) return s;
+        count += 1;
+        return { ...s, ...data };
+      });
+      return { count };
     }),
     count: jest.fn(async ({ where = {} }) => {
       return mockState.sessions.filter((s) => {
@@ -224,6 +304,8 @@ describe('Session Lifecycle, Overlap, Reschedule, Calendar & Mutual Rating', () 
       },
     };
     mockState.sessions = [];
+    mockState.threads = {};
+    mockState.messages = [];
   });
 
   it('prevents overlapping bookings for both tutor and learner while allowing adjacent slots', async () => {
@@ -486,5 +568,293 @@ describe('Session Lifecycle, Overlap, Reschedule, Calendar & Mutual Rating', () 
     expect(res.status).toBe(200);
     expect(res.body.data.stats.completedSessionsCount).toBe(2);
     expect(res.body.data.stats.totalStudyHours).toBe(2);
+  });
+
+  describe('SESSION_CARD persistence and thread:<matchId> broadcasts', () => {
+    const THREAD_ID = 'thread-card-1';
+
+    beforeEach(() => {
+      mockState.threads[THREAD_ID] = {
+        id: THREAD_ID,
+        participants: [
+          { userId: 'tutor-1', leftAt: null },
+          { userId: 'learner-1', leftAt: null },
+        ],
+        lastMessage: null,
+        lastMessageAt: null,
+        lastSenderId: null,
+      };
+    });
+
+    it('persists and broadcasts SESSION_CARD across book, accept, reschedule, complete, and rate', async () => {
+      const start = Date.now() + 24 * 60 * 60 * 1000;
+
+      // 1. BOOK
+      verifyToken.mockResolvedValue({ sub: 'clerk-learner-1' });
+      const bookRes = await request(app)
+        .post('/api/session/book')
+        .set('Authorization', 'Bearer tok')
+        .send({
+          matchId: THREAD_ID,
+          teacherUid: 'clerk-tutor-1',
+          skill: 'Graph Theory',
+          scheduledAt: start,
+          duration: 90,
+          mode: 'Online',
+        });
+
+      expect(bookRes.status).toBe(201);
+      const sessionId = bookRes.body.data.sessionId;
+      expect(mockState.messages).toHaveLength(1);
+      expect(mockState.messages[0]).toMatchObject({
+        threadId: THREAD_ID,
+        senderId: 'learner-1',
+        messageType: 'SESSION_CARD',
+        sessionId,
+        metadata: expect.objectContaining({
+          sessionId,
+          skill: 'Graph Theory',
+          duration: 90,
+          mode: 'Online',
+          status: 'PENDING',
+          meetLink: '',
+          learnerRated: false,
+          teacherRated: false,
+        }),
+      });
+      expect(mockState.threads[THREAD_ID].lastMessage).toContain('Session request: Graph Theory');
+      expect(mockEmitToThread).toHaveBeenCalledWith(
+        THREAD_ID,
+        'chat:message',
+        expect.objectContaining({
+          threadId: THREAD_ID,
+          messageType: 'SESSION_CARD',
+          sessionId,
+          metadata: expect.objectContaining({ status: 'PENDING', meetLink: '' }),
+        }),
+      );
+      expect(mockEmitToThread).toHaveBeenCalledWith(
+        THREAD_ID,
+        'session:updated',
+        expect.objectContaining({
+          threadId: THREAD_ID,
+          sessionId,
+          eventType: 'book',
+          status: 'PENDING',
+        }),
+      );
+
+      // 2. ACCEPT
+      mockEmitToThread.mockClear();
+      verifyToken.mockResolvedValue({ sub: 'clerk-tutor-1' });
+      const acceptRes = await request(app)
+        .patch(`/api/session/${sessionId}/accept`)
+        .set('Authorization', 'Bearer tok');
+
+      expect(acceptRes.status).toBe(200);
+      expect(mockState.messages).toHaveLength(1);
+      expect(mockState.messages[0].metadata.status).toBe('UPCOMING');
+      expect(mockState.messages[0].metadata.meetLink).toMatch(/^https:\/\/meet\.jit\.si\/MindCraft-[a-f0-9]{32}$/);
+      expect(mockState.threads[THREAD_ID].lastMessage).toContain('Session accepted: Graph Theory');
+      expect(mockEmitToThread).not.toHaveBeenCalledWith(THREAD_ID, 'chat:message', expect.anything());
+      expect(mockEmitToThread).toHaveBeenCalledWith(
+        THREAD_ID,
+        'session:updated',
+        expect.objectContaining({
+          threadId: THREAD_ID,
+          sessionId,
+          eventType: 'accept',
+          status: 'UPCOMING',
+          metadata: expect.objectContaining({
+            meetLink: mockState.messages[0].metadata.meetLink,
+          }),
+        }),
+      );
+
+      // 3. RESCHEDULE
+      mockEmitToThread.mockClear();
+      const newStart = start + 3 * 60 * 60 * 1000;
+      const rescheduleRes = await request(app)
+        .patch(`/api/session/${sessionId}/reschedule`)
+        .set('Authorization', 'Bearer tok')
+        .send({ scheduledAt: newStart, duration: 45 });
+
+      expect(rescheduleRes.status).toBe(200);
+      expect(mockState.messages).toHaveLength(1);
+      expect(mockState.messages[0].metadata.scheduledAt).toBe(newStart);
+      expect(mockState.messages[0].metadata.duration).toBe(45);
+      expect(mockState.messages[0].metadata.status).toBe('UPCOMING');
+      expect(mockState.threads[THREAD_ID].lastMessage).toContain('Session rescheduled: Graph Theory');
+      expect(mockEmitToThread).toHaveBeenCalledWith(
+        THREAD_ID,
+        'session:updated',
+        expect.objectContaining({
+          threadId: THREAD_ID,
+          sessionId,
+          eventType: 'reschedule',
+          metadata: expect.objectContaining({ scheduledAt: newStart, duration: 45 }),
+        }),
+      );
+
+      // 4. COMPLETE
+      mockEmitToThread.mockClear();
+      const completeRes = await request(app)
+        .patch(`/api/session/${sessionId}/complete`)
+        .set('Authorization', 'Bearer tok');
+
+      expect(completeRes.status).toBe(200);
+      expect(mockState.messages).toHaveLength(1);
+      expect(mockState.messages[0].metadata.status).toBe('COMPLETED');
+      expect(mockState.messages[0].metadata.meetLink).toBe('');
+      expect(mockState.threads[THREAD_ID].lastMessage).toContain('Session completed: Graph Theory');
+      expect(mockEmitToThread).toHaveBeenCalledWith(
+        THREAD_ID,
+        'session:updated',
+        expect.objectContaining({
+          threadId: THREAD_ID,
+          sessionId,
+          eventType: 'complete',
+          status: 'COMPLETED',
+          metadata: expect.objectContaining({ meetLink: '' }),
+        }),
+      );
+
+      // 5. RATE (updates rating flags without overwriting ChatThread.lastMessage)
+      mockEmitToThread.mockClear();
+      const previewBeforeRate = mockState.threads[THREAD_ID].lastMessage;
+      verifyToken.mockResolvedValue({ sub: 'clerk-learner-1' });
+      const rateRes = await request(app)
+        .post(`/api/session/${sessionId}/rate`)
+        .set('Authorization', 'Bearer tok')
+        .send({ rating: 5, comment: 'Great session!' });
+
+      expect(rateRes.status).toBe(200);
+      expect(mockState.messages[0].metadata.learnerRated).toBe(true);
+      expect(mockState.messages[0].metadata.teacherRated).toBe(false);
+      expect(mockState.threads[THREAD_ID].lastMessage).toBe(previewBeforeRate);
+      expect(mockEmitToThread).toHaveBeenCalledWith(
+        THREAD_ID,
+        'session:updated',
+        expect.objectContaining({
+          threadId: THREAD_ID,
+          sessionId,
+          eventType: 'rated',
+          metadata: expect.objectContaining({ learnerRated: true, teacherRated: false }),
+        }),
+      );
+    });
+
+    it('updates SESSION_CARD on reject and cancel and hides meetLink for In-Person accepted sessions', async () => {
+      const start = Date.now() + 24 * 60 * 60 * 1000;
+
+      // Reject flow
+      verifyToken.mockResolvedValue({ sub: 'clerk-learner-1' });
+      const bookReject = await request(app)
+        .post('/api/session/book')
+        .set('Authorization', 'Bearer tok')
+        .send({
+          matchId: THREAD_ID,
+          teacherUid: 'clerk-tutor-1',
+          skill: 'Compilers',
+          scheduledAt: start,
+          mode: 'Online',
+        });
+      const rejectId = bookReject.body.data.sessionId;
+
+      mockEmitToThread.mockClear();
+      verifyToken.mockResolvedValue({ sub: 'clerk-tutor-1' });
+      const rejectRes = await request(app)
+        .patch(`/api/session/${rejectId}/reject`)
+        .set('Authorization', 'Bearer tok');
+
+      expect(rejectRes.status).toBe(200);
+      const rejectedCard = mockState.messages.find((m) => m.sessionId === rejectId);
+      expect(rejectedCard.metadata.status).toBe('REJECTED');
+      expect(rejectedCard.metadata.meetLink).toBe('');
+      expect(mockState.threads[THREAD_ID].lastMessage).toContain('Session declined: Compilers');
+      expect(mockEmitToThread).toHaveBeenCalledWith(
+        THREAD_ID,
+        'session:updated',
+        expect.objectContaining({ sessionId: rejectId, eventType: 'reject', status: 'REJECTED' }),
+      );
+
+      // In-person accept + cancel flow
+      verifyToken.mockResolvedValue({ sub: 'clerk-learner-1' });
+      const bookInPerson = await request(app)
+        .post('/api/session/book')
+        .set('Authorization', 'Bearer tok')
+        .send({
+          matchId: THREAD_ID,
+          teacherUid: 'clerk-tutor-1',
+          skill: 'Linear Algebra',
+          scheduledAt: start + 2 * 60 * 60 * 1000,
+          mode: 'In-Person',
+        });
+      const cancelId = bookInPerson.body.data.sessionId;
+
+      verifyToken.mockResolvedValue({ sub: 'clerk-tutor-1' });
+      await request(app)
+        .patch(`/api/session/${cancelId}/accept`)
+        .set('Authorization', 'Bearer tok');
+      const acceptedCard = mockState.messages.find((m) => m.sessionId === cancelId);
+      expect(acceptedCard.metadata.status).toBe('UPCOMING');
+      expect(acceptedCard.metadata.mode).toBe('In-Person');
+      expect(acceptedCard.metadata.meetLink).toBe('');
+
+      mockEmitToThread.mockClear();
+      verifyToken.mockResolvedValue({ sub: 'clerk-learner-1' });
+      const cancelRes = await request(app)
+        .post(`/api/session/${cancelId}/cancel`)
+        .set('Authorization', 'Bearer tok');
+
+      expect(cancelRes.status).toBe(200);
+      const cancelledCard = mockState.messages.find((m) => m.sessionId === cancelId);
+      expect(cancelledCard.metadata.status).toBe('CANCELLED');
+      expect(cancelledCard.metadata.meetLink).toBe('');
+      expect(mockState.threads[THREAD_ID].lastMessage).toContain('Session cancelled: Linear Algebra');
+      expect(mockEmitToThread).toHaveBeenCalledWith(
+        THREAD_ID,
+        'session:updated',
+        expect.objectContaining({ sessionId: cancelId, eventType: 'cancel', status: 'CANCELLED' }),
+      );
+    });
+
+    it('backfills a SESSION_CARD when accepting a legacy session that has no prior card', async () => {
+      mockState.sessions.push({
+        id: 'legacy-session-1',
+        teacherId: 'tutor-1',
+        learnerId: 'learner-1',
+        threadId: THREAD_ID,
+        title: 'Operating Systems',
+        mode: 'ONLINE',
+        status: 'PENDING',
+        scheduledFor: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        duration: 60,
+        createdAt: new Date(),
+      });
+
+      verifyToken.mockResolvedValue({ sub: 'clerk-tutor-1' });
+      const res = await request(app)
+        .patch('/api/session/legacy-session-1/accept')
+        .set('Authorization', 'Bearer tok');
+
+      expect(res.status).toBe(200);
+      expect(mockState.messages).toHaveLength(1);
+      expect(mockState.messages[0]).toMatchObject({
+        threadId: THREAD_ID,
+        sessionId: 'legacy-session-1',
+        messageType: 'SESSION_CARD',
+      });
+      expect(mockEmitToThread).toHaveBeenCalledWith(
+        THREAD_ID,
+        'chat:message',
+        expect.objectContaining({ sessionId: 'legacy-session-1', messageType: 'SESSION_CARD' }),
+      );
+      expect(mockEmitToThread).toHaveBeenCalledWith(
+        THREAD_ID,
+        'session:updated',
+        expect.objectContaining({ sessionId: 'legacy-session-1', status: 'UPCOMING' }),
+      );
+    });
   });
 });

@@ -51,6 +51,9 @@ async function handleHistory(req, res, next) {
       senderId: m.senderId,
       senderUid: m.sender.clerkUserId,
       text: m.text,
+      messageType: m.messageType || 'TEXT',
+      sessionId: m.sessionId || null,
+      metadata: m.metadata || null,
       timestamp: new Date(m.createdAt).getTime(),
       read: true,
       isEdited: Boolean(m.editedAt),
@@ -117,6 +120,7 @@ router.post('/:matchId/send', requireAuth, [
         senderUid: user.clerkUserId,
         senderName: user.name,
         text,
+        messageType: 'TEXT',
         createdAt: message.createdAt.toISOString(),
       });
     } catch (_err) {}
@@ -169,6 +173,7 @@ router.post('/:matchId/send', requireAuth, [
         senderId: user.id,
         senderUid: user.clerkUserId,
         text,
+        messageType: 'TEXT',
         timestamp,
         read: false,
       },
@@ -222,6 +227,9 @@ router.patch('/:matchId/message/:messageId', requireAuth, [
     if (!message || message.threadId !== matchId || message.senderId !== user.id || message.deletedAt) {
       return res.status(403).json({ success: false, error: 'Unauthorized or not found' });
     }
+    if (message.messageType === 'SESSION_CARD') {
+      return res.status(403).json({ success: false, error: 'Cannot edit a session card message' });
+    }
 
     await prisma.chatMessage.update({
       where: { id: messageId },
@@ -255,6 +263,9 @@ router.delete('/:matchId/message/:messageId', requireAuth, async (req, res, next
 
     if (!message || message.threadId !== matchId || message.senderId !== user.id || message.deletedAt) {
       return res.status(403).json({ success: false, error: 'Unauthorized or not found' });
+    }
+    if (message.messageType === 'SESSION_CARD') {
+      return res.status(403).json({ success: false, error: 'Cannot delete a session card message' });
     }
 
     await prisma.chatMessage.update({
