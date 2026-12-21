@@ -269,4 +269,29 @@ describe('DoubtForum Component', () => {
       expect(screen.getByText(/your doubt was posted!/i)).toBeInTheDocument();
     });
   });
+
+  it('disables only the upvote button for the doubt currently mutating', async () => {
+    const mutateAsync = vi.fn().mockResolvedValue({});
+    doubtHooks.useToggleDoubtUpvote.mockReturnValue({
+      mutateAsync,
+      isPending: true,
+      variables: 'doubt-1',
+    });
+
+    renderComponent();
+
+    const firstUpvote = document.getElementById('upvote-doubt-1');
+    const secondUpvote = document.getElementById('upvote-doubt-2');
+
+    expect(firstUpvote).toBeDisabled();
+    expect(secondUpvote).toBeEnabled();
+
+    fireEvent.click(firstUpvote);
+    expect(mutateAsync).not.toHaveBeenCalled();
+
+    fireEvent.click(secondUpvote);
+    await waitFor(() => {
+      expect(mutateAsync).toHaveBeenCalledWith('doubt-2');
+    });
+  });
 });
