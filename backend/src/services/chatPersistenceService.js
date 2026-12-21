@@ -11,8 +11,13 @@ async function assertParticipant(threadId, userId) {
   }
 }
 
-async function persistMessage({ id, messageId, threadId, senderId, clientMessageId, text, createdAt }) {
-  await assertParticipant(threadId, senderId);
+async function persistMessage(
+  { id, messageId, threadId, senderId, clientMessageId, text, createdAt },
+  options = {},
+) {
+  if (!options?.skipParticipantCheck) {
+    await assertParticipant(threadId, senderId);
+  }
   const resolvedId = id || messageId;
   const effectiveClientMessageId = clientMessageId || resolvedId || randomUUID();
 

@@ -3,6 +3,7 @@ const { getRedisClients } = require('../config/redis');
 const { persistMessage } = require('../services/chatPersistenceService');
 const { sanitizeErrorForLog } = require('../utils/logRedactor');
 
+const DEFAULT_CHAT_PERSISTENCE_CONCURRENCY = 5;
 let workerInstance = null;
 
 function startChatPersistenceWorker() {
@@ -13,7 +14,10 @@ function startChatPersistenceWorker() {
 
   const concurrency = Math.max(
     1,
-    Number.parseInt(process.env.CHAT_PERSISTENCE_CONCURRENCY || '1', 10) || 1,
+    Number.parseInt(
+      process.env.CHAT_PERSISTENCE_CONCURRENCY || String(DEFAULT_CHAT_PERSISTENCE_CONCURRENCY),
+      10,
+    ) || DEFAULT_CHAT_PERSISTENCE_CONCURRENCY,
   );
 
   workerInstance = new Worker(
@@ -73,6 +77,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  DEFAULT_CHAT_PERSISTENCE_CONCURRENCY,
   startChatPersistenceWorker,
   closeChatPersistenceWorker,
   isChatPersistenceWorkerRunning,

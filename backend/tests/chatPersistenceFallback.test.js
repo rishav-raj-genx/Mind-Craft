@@ -254,6 +254,8 @@ describe('Socket.io Chat Persistence Fallback & Guards', () => {
       ack,
     );
 
+    expect(mockPrisma.chatParticipant.findUnique).toHaveBeenCalledTimes(1);
+    expect(enqueueChatMessage).not.toHaveBeenCalled();
     expect(mockTx.chatMessage.upsert).toHaveBeenCalledTimes(1);
     expect(ack).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -261,6 +263,256 @@ describe('Socket.io Chat Persistence Fallback & Guards', () => {
         message: expect.objectContaining({ status: 'sent' }),
       }),
     );
+  });
+
+  it('skips duplicate participant check during direct fallback persistence', async () => {
+    enqueueChatMessage.mockRejectedValue(new Error('Redis unavailable'));
+    isChatPersistenceWorkerRunning.mockReturnValue(false);
+
+    const socket = createMockSocket('sock-single-check', senderUser);
+    connectionHandler(socket);
+
+    const ack = jest.fn();
+    await socket.trigger(
+      'chat:message',
+      {
+        threadId,
+        text: 'Single participant query',
+        clientMessageId: 'local-single-check',
+      },
+      ack,
+    );
+
+    expect(mockPrisma.chatParticipant.findUnique).toHaveBeenCalledTimes(1);
+    expect(mockTx.chatMessage.upsert).toHaveBeenCalledTimes(1);
+    expect(ack).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ok: true,
+        message: expect.objectContaining({ status: 'sent' }),
+      }),
+    );
+  });
+
+  it('emits and acks immediately when worker is running without waiting for enqueue or notification query', async () => {
+    isChatPersistenceWorkerRunning.mockReturnValue(true);
+
+    let resolveEnqueue;
+    enqueueChatMessage.mockImplementation(
+      () => new Promise((resolve) => { resolveEnqueue = resolve; }),
+    );
+
+    let resolveThreadLookup;
+    mockPrisma.chatThread.findUnique.mockImplementation(
+      () => new Promise((resolve) => { resolveThreadLookup = resolve; }),
+    );
+
+    const socket = createMockSocket('sock-worker-fast', senderUser);
+    connectionHandler(socket);
+
+    const ack = jest.fn();
+    await socket.trigger(
+      'chat:message',
+      {
+        threadId,
+        text: 'Fast queued message',
+        clientMessageId: 'local-fast-1',
+      },
+      ack,
+    );
+
+    const emittedChatMsg = roomEmissions.find((e) => e.event === 'chat:message');
+    expect(emittedChatMsg).toBeDefined();
+    expect(emittedChatMsg.payload).toMatchObject({
+      clientMessageId: 'local-fast-1',
+      text: 'Fast queued message',
+      status: 'queued',
+    });
+    expect(ack).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ok: true,
+        message: expect.objectContaining({ status: 'queued' }),
+      }),
+    );
+    expect(mockPrisma.chatParticipant.findUnique).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+
+    // Verify notification query selects only id/clerkUserId (never include: { user: true })
+    expect(mockPrisma.chatThread.findUnique).toHaveBeenCalledWith({
+      where: { id: threadId },
+      select: {
+        id: true,
+        participants: {
+          where: {
+            leftAt: null,
+            userId: { not: senderUser.id },
+            user: { deletedAt: null },
+          },
+          select: {
+            userId: true,
+            user: {
+              select: {
+                id: true,
+                clerkUserId: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const recipientId = '44444444-4444-4444-8444-444444444444';
+    const recipientClerkId = 'user_2recipient_clerk';
+    resolveEnqueue('job-fast-1');
+    resolveThreadLookup({
+      id: threadId,
+      participants: [
+        {
+          userId: recipientId,
+          user: { id: recipientId, clerkUserId: recipientClerkId },
+        },
+      ],
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(roomEmissions).toContainEqual(
+      expect.objectContaining({
+        room: `user:${recipientId}`,
+        event: 'global_new_message',
+        payload: expect.objectContaining({
+          type: 'global_new_message',
+          matchId: threadId,
+          text: 'Fast queued message',
+        }),
+      }),
+    );
+    expect(roomEmissions).toContainEqual(
+      expect.objectContaining({
+        room: `user:${recipientClerkId}`,
+        event: 'global_new_message',
+      }),
+    );
+  });
+
+  it('falls back to direct persistence asynchronously when background enqueue fails with worker running', async () => {
+    isChatPersistenceWorkerRunning.mockReturnValue(true);
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    enqueueChatMessage.mockRejectedValue(new Error('Redis jitter failure'));
+
+    try {
+      const socket = createMockSocket('sock-worker-fallback', senderUser);
+      connectionHandler(socket);
+
+      const ack = jest.fn();
+      await socket.trigger(
+        'chat:message',
+        {
+          threadId,
+          text: 'Async fallback message',
+          clientMessageId: 'local-async-fallback',
+        },
+        ack,
+      );
+
+      expect(ack).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ok: true,
+          message: expect.objectContaining({ status: 'queued' }),
+        }),
+      );
+
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(mockPrisma.chatParticipant.findUnique).toHaveBeenCalledTimes(1);
+      expect(mockTx.chatMessage.upsert).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('handles STANDALONE_WORKER=true enqueue success without blocking ack on notification query', async () => {
+    process.env.STANDALONE_WORKER = 'true';
+    isChatPersistenceWorkerRunning.mockReturnValue(false);
+    enqueueChatMessage.mockResolvedValue('job-standalone-1');
+
+    let resolveThreadLookup;
+    mockPrisma.chatThread.findUnique.mockImplementation(
+      () => new Promise((resolve) => { resolveThreadLookup = resolve; }),
+    );
+
+    const socket = createMockSocket('sock-standalone', senderUser);
+    connectionHandler(socket);
+
+    const ack = jest.fn();
+    await socket.trigger(
+      'chat:message',
+      {
+        threadId,
+        text: 'Standalone worker message',
+        clientMessageId: 'local-standalone-1',
+      },
+      ack,
+    );
+
+    expect(enqueueChatMessage).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+    expect(ack).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ok: true,
+        message: expect.objectContaining({ status: 'queued' }),
+      }),
+    );
+
+    resolveThreadLookup({ id: threadId, participants: [] });
+    await new Promise((resolve) => setImmediate(resolve));
+  });
+
+  it('falls back to direct persistence on enqueue timeout in STANDALONE_WORKER=true mode without unhandled rejection', async () => {
+    jest.useFakeTimers();
+    process.env.STANDALONE_WORKER = 'true';
+    isChatPersistenceWorkerRunning.mockReturnValue(false);
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+    let rejectLateEnqueue;
+    enqueueChatMessage.mockImplementation(
+      () => new Promise((_, reject) => { rejectLateEnqueue = reject; }),
+    );
+
+    try {
+      const socket = createMockSocket('sock-timeout', senderUser);
+      connectionHandler(socket);
+
+      const ack = jest.fn();
+      const triggerPromise = socket.trigger(
+        'chat:message',
+        {
+          threadId,
+          text: 'Timeout fallback message',
+          clientMessageId: 'local-timeout-1',
+        },
+        ack,
+      );
+
+      await jest.advanceTimersByTimeAsync(550);
+      await triggerPromise;
+
+      // Late rejection after timeout must not surface as unhandledRejection
+      rejectLateEnqueue(new Error('Late Redis failure'));
+      await Promise.resolve();
+
+      expect(mockPrisma.chatParticipant.findUnique).toHaveBeenCalledTimes(1);
+      expect(mockTx.chatMessage.upsert).toHaveBeenCalledTimes(1);
+      expect(ack).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ok: true,
+          message: expect.objectContaining({ status: 'sent' }),
+        }),
+      );
+      expect(warnSpy).toHaveBeenCalled();
+    } finally {
+      warnSpy.mockRestore();
+      jest.useRealTimers();
+    }
   });
 
   it('enforces per-socket token-bucket rate limit (max 5 messages per 2 seconds)', async () => {

@@ -7,8 +7,7 @@ const { formatValidationErrors } = require('../middleware/errorHandler');
 const { prisma } = require('../config/prisma');
 const { resolveUser } = require('../utils/userResolver');
 const { getPagination } = require('../utils/pagination');
-const { emitToThread } = require('../config/socket');
-const { broadcastToGlobal } = require('../services/chatService');
+const { emitToThread, emitToUser } = require('../config/socket');
 const { assertParticipant, persistMessage, markThreadRead } = require('../services/chatPersistenceService');
 
 const MAX_CHAT_MESSAGE_LENGTH = 4000;
@@ -105,7 +104,7 @@ router.post('/:matchId/send', requireAuth, [
       clientMessageId,
       text,
       createdAt: new Date(),
-    });
+    }, { skipParticipantCheck: true });
 
     const timestamp = new Date(message.createdAt).getTime();
 
@@ -122,23 +121,45 @@ router.post('/:matchId/send', requireAuth, [
       });
     } catch (_err) {}
 
-    // Notify other participants
+    // Notify other participants directly without full User row fetch or redundant lookup
     const thread = await prisma.chatThread.findUnique({
       where: { id: matchId },
-      include: { participants: { include: { user: true } } },
+      select: {
+        id: true,
+        participants: {
+          where: {
+            leftAt: null,
+            userId: { not: user.id },
+            user: { deletedAt: null },
+          },
+          select: {
+            userId: true,
+            user: {
+              select: {
+                id: true,
+                clerkUserId: true,
+              },
+            },
+          },
+        },
+      },
     });
 
     const otherParticipants = (thread?.participants || []).filter((p) => p.userId !== user.id && !p.leftAt);
     for (const p of otherParticipants) {
-      broadcastToGlobal(p.user.clerkUserId, {
-        type: 'global_new_message',
-        matchId,
-        messageId: message.id,
-        senderUid: user.clerkUserId,
-        senderName: user.name,
-        text,
-        timestamp,
-      });
+      const targetUserId = p.user?.id || p.userId;
+      if (!targetUserId) continue;
+      try {
+        emitToUser(targetUserId, 'global_new_message', {
+          type: 'global_new_message',
+          matchId,
+          messageId: message.id,
+          senderUid: user.clerkUserId,
+          senderName: user.name,
+          text,
+          timestamp,
+        });
+      } catch (_err) {}
     }
 
     res.status(201).json({

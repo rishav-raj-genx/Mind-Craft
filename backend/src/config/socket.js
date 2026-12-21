@@ -18,7 +18,14 @@ const READ_RATE_LIMIT_MAX = 10;
 const READ_RATE_LIMIT_WINDOW_MS = 2000;
 const MAX_CHAT_MESSAGE_LENGTH = 4000;
 const MAX_CLIENT_MESSAGE_ID_LENGTH = 128;
-const QUEUE_ENQUEUE_TIMEOUT_MS = 2500;
+const DEFAULT_QUEUE_ENQUEUE_TIMEOUT_MS = 500;
+const QUEUE_ENQUEUE_TIMEOUT_MS = Math.max(
+  100,
+  Number.parseInt(
+    process.env.CHAT_QUEUE_ENQUEUE_TIMEOUT_MS || String(DEFAULT_QUEUE_ENQUEUE_TIMEOUT_MS),
+    10,
+  ) || DEFAULT_QUEUE_ENQUEUE_TIMEOUT_MS,
+);
 
 function createTokenBucket(maxTokens, windowMs) {
   const bucket = { tokens: maxTokens, lastRefill: Date.now() };
@@ -267,55 +274,113 @@ function initSocketServer(httpServer) {
         const nowIso = new Date().toISOString();
         let persistedDirectly = false;
         let resolvedMessageId = messageId;
+        const messagePayload = {
+          messageId,
+          threadId,
+          senderId: verifiedUserId,
+          clientMessageId,
+          text: trimmedText,
+          createdAt: nowIso,
+        };
 
         const persistDirectly = async () => {
-          const saved = await persistMessage({
-            messageId,
-            threadId,
-            senderId: verifiedUserId,
-            clientMessageId,
-            text: trimmedText,
-            createdAt: nowIso,
-          });
+          const saved = await persistMessage(messagePayload, { skipParticipantCheck: true });
           if (saved?.id) {
             resolvedMessageId = saved.id;
           }
           persistedDirectly = true;
         };
 
-        let timeoutId;
-        try {
-          await Promise.race([
-            enqueueChatMessage({
-              messageId,
-              threadId,
-              senderId: verifiedUserId,
-              clientMessageId,
-              text: trimmedText,
-              createdAt: nowIso,
-            }),
-            new Promise((_, reject) => {
-              timeoutId = setTimeout(
-                () => reject(new Error('BullMQ enqueue timeout')),
-                QUEUE_ENQUEUE_TIMEOUT_MS,
-              );
-            }),
-          ]);
+        const enqueueWithTimeout = async () => {
+          let timeoutId;
+          const enqueuePromise = enqueueChatMessage(messagePayload);
+          if (enqueuePromise && typeof enqueuePromise.catch === 'function') {
+            enqueuePromise.catch(() => {});
+          }
+          try {
+            await Promise.race([
+              enqueuePromise,
+              new Promise((_, reject) => {
+                timeoutId = setTimeout(
+                  () => reject(new Error('BullMQ enqueue timeout')),
+                  QUEUE_ENQUEUE_TIMEOUT_MS,
+                );
+                if (typeof timeoutId.unref === 'function') {
+                  timeoutId.unref();
+                }
+              }),
+            ]);
+          } finally {
+            clearTimeout(timeoutId);
+          }
+        };
 
-          const workerRunning =
-            typeof isChatPersistenceWorkerRunning === 'function' &&
-            isChatPersistenceWorkerRunning();
-          if (!workerRunning && process.env.STANDALONE_WORKER !== 'true') {
+        const notifyOutOfThreadParticipants = async (targetMessageId) => {
+          try {
+            const thread = await prisma.chatThread.findUnique({
+              where: { id: threadId },
+              select: {
+                id: true,
+                participants: {
+                  where: {
+                    leftAt: null,
+                    userId: { not: verifiedUserId },
+                    user: { deletedAt: null },
+                  },
+                  select: {
+                    userId: true,
+                    user: {
+                      select: {
+                        id: true,
+                        clerkUserId: true,
+                      },
+                    },
+                  },
+                },
+              },
+            });
+            if (!io || !thread?.participants) return;
+            const timestamp = new Date(nowIso).getTime();
+            for (const p of thread.participants) {
+              if (!p || p.userId === verifiedUserId || p.leftAt) continue;
+              const notifPayload = {
+                type: 'global_new_message',
+                matchId: threadId,
+                messageId: targetMessageId,
+                senderUid: socket.user?.clerkUserId,
+                senderName: socket.user?.name,
+                text: trimmedText,
+                timestamp,
+              };
+              if (p.userId) {
+                emitToUser(p.userId, 'global_new_message', notifPayload);
+              }
+              if (p.user?.clerkUserId && p.user.clerkUserId !== p.userId) {
+                emitToUser(p.user.clerkUserId, 'global_new_message', notifPayload);
+              }
+            }
+          } catch (_notifyErr) {}
+        };
+
+        const workerRunning =
+          typeof isChatPersistenceWorkerRunning === 'function' &&
+          isChatPersistenceWorkerRunning();
+        const useStandaloneWorker = process.env.STANDALONE_WORKER === 'true';
+
+        if (!workerRunning) {
+          if (useStandaloneWorker) {
+            try {
+              await enqueueWithTimeout();
+            } catch (queueErr) {
+              console.warn(
+                'Queue unavailable, persisting message directly to Prisma:',
+                queueErr?.message || queueErr,
+              );
+              await persistDirectly();
+            }
+          } else {
             await persistDirectly();
           }
-        } catch (queueErr) {
-          console.warn(
-            'Queue unavailable, persisting message directly to Prisma:',
-            queueErr?.message || queueErr,
-          );
-          await persistDirectly();
-        } finally {
-          clearTimeout(timeoutId);
         }
 
         const message = {
@@ -332,40 +397,33 @@ function initSocketServer(httpServer) {
 
         io.to(threadRoom(threadId)).emit('chat:message', message);
 
-        // Broadcast out-of-thread notification to participants not currently in room
-        try {
-          const thread = await prisma.chatThread.findUnique({
-            where: { id: threadId },
-            include: {
-              participants: {
-                where: { leftAt: null, userId: { not: verifiedUserId } },
-                include: { user: true },
-              },
-            },
-          });
-          if (thread?.participants) {
-            const timestamp = new Date(nowIso).getTime();
-            for (const p of thread.participants) {
-              const notifPayload = {
-                type: 'global_new_message',
-                matchId: threadId,
-                messageId,
-                senderUid: socket.user?.clerkUserId,
-                senderName: socket.user?.name,
-                text: trimmedText,
-                timestamp,
-              };
-              emitToUser(p.userId, 'global_new_message', notifPayload);
-              if (p.user?.clerkUserId) {
-                emitToUser(p.user.clerkUserId, 'global_new_message', notifPayload);
-              }
-            }
-          }
-        } catch (_notifyErr) {}
-
         if (typeof acknowledge === 'function') {
           acknowledge({ ok: true, message });
         }
+
+        if (workerRunning) {
+          void (async () => {
+            try {
+              await enqueueWithTimeout();
+            } catch (queueErr) {
+              console.warn(
+                'Queue unavailable, persisting message directly to Prisma:',
+                queueErr?.message || queueErr,
+              );
+              try {
+                await persistDirectly();
+              } catch (persistErr) {
+                console.error(
+                  'Fallback direct chat persistence failed:',
+                  persistErr?.message || persistErr,
+                );
+              }
+            }
+          })();
+        }
+
+        // Broadcast out-of-thread notification asynchronously after ack
+        void notifyOutOfThreadParticipants(resolvedMessageId);
       } catch (error) {
         socket.emit('error', { message: error.message || 'Failed to send message' });
         if (typeof acknowledge === 'function') {

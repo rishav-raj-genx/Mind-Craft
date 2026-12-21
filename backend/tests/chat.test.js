@@ -16,6 +16,14 @@ jest.mock('../src/queues/chatPersistenceQueue', () => ({
   getChatPersistenceQueue: jest.fn(),
 }));
 
+const mockEmitToThread = jest.fn();
+const mockEmitToUser = jest.fn();
+
+jest.mock('../src/config/socket', () => ({
+  emitToThread: (...args) => mockEmitToThread(...args),
+  emitToUser: (...args) => mockEmitToUser(...args),
+}));
+
 jest.mock('../src/config/prisma', () => {
   const mockUser = {
     id: '11111111-1111-4111-8111-111111111111',
@@ -23,6 +31,16 @@ jest.mock('../src/config/prisma', () => {
     name: 'Test Caller',
     email: 'caller@example.com',
     deletedAt: null,
+  };
+
+  const mockTx = {
+    chatMessage: {
+      upsert: jest.fn(),
+    },
+    chatThread: {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      update: jest.fn(),
+    },
   };
 
   return {
@@ -39,10 +57,13 @@ jest.mock('../src/config/prisma', () => {
         findMany: jest.fn().mockResolvedValue([]),
         create: jest.fn(),
         update: jest.fn(),
+        upsert: mockTx.chatMessage.upsert,
       },
       chatThread: {
         findUnique: jest.fn(),
+        updateMany: mockTx.chatThread.updateMany,
       },
+      $transaction: jest.fn(async (cb) => cb(mockTx)),
     },
     disconnectPrisma: jest.fn().mockResolvedValue(),
   };
@@ -149,5 +170,95 @@ describe('Chat Routes & RLS Authorization', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
+  });
+
+  it('POST /api/chat/:matchId/send skips duplicate participant check, selects minimal user fields, and emits directly via emitToUser', async () => {
+    const threadId = '22222222-2222-4222-8222-222222222222';
+    const recipientId = '44444444-4444-4444-8444-444444444444';
+    const recipientClerkId = 'user_recipient_clerk';
+    const createdAt = new Date('2026-12-21T10:00:00.000Z');
+
+    prisma.chatParticipant.findUnique.mockResolvedValue({
+      threadId,
+      userId: callerUser.id,
+      leftAt: null,
+    });
+    prisma.chatMessage.upsert.mockResolvedValue({
+      id: '33333333-3333-4333-8333-333333333333',
+      threadId,
+      senderId: callerUser.id,
+      clientMessageId: 'rest-client-1',
+      text: 'Hello over REST',
+      createdAt,
+    });
+    prisma.chatThread.findUnique.mockResolvedValue({
+      id: threadId,
+      participants: [
+        {
+          userId: recipientId,
+          leftAt: null,
+          user: { id: recipientId, clerkUserId: recipientClerkId },
+        },
+      ],
+    });
+    prisma.user.findFirst.mockClear();
+
+    const res = await request(app)
+      .post(`/api/chat/${threadId}/send`)
+      .set('Authorization', 'Bearer valid_token')
+      .send({ text: 'Hello over REST', clientMessageId: 'rest-client-1' });
+
+    expect(res.status).toBe(201);
+    expect(res.body.success).toBe(true);
+    expect(prisma.chatParticipant.findUnique).toHaveBeenCalledTimes(1);
+    expect(prisma.chatThread.findUnique).toHaveBeenCalledWith({
+      where: { id: threadId },
+      select: {
+        id: true,
+        participants: {
+          where: {
+            leftAt: null,
+            userId: { not: callerUser.id },
+            user: { deletedAt: null },
+          },
+          select: {
+            userId: true,
+            user: {
+              select: {
+                id: true,
+                clerkUserId: true,
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(mockEmitToThread).toHaveBeenCalledWith(
+      threadId,
+      'chat:message',
+      expect.objectContaining({
+        messageId: '33333333-3333-4333-8333-333333333333',
+        threadId,
+        text: 'Hello over REST',
+      }),
+    );
+    expect(mockEmitToUser).toHaveBeenCalledWith(
+      recipientId,
+      'global_new_message',
+      expect.objectContaining({
+        type: 'global_new_message',
+        matchId: threadId,
+        messageId: '33333333-3333-4333-8333-333333333333',
+        text: 'Hello over REST',
+      }),
+    );
+    expect(prisma.user.findFirst).toHaveBeenCalledTimes(1);
+    expect(prisma.user.findFirst).not.toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          OR: expect.arrayContaining([{ clerkUserId: recipientClerkId }]),
+        }),
+      }),
+    );
   });
 });
