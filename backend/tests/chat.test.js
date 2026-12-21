@@ -55,6 +55,7 @@ jest.mock('../src/config/prisma', () => {
       },
       chatMessage: {
         findMany: jest.fn().mockResolvedValue([]),
+        findUnique: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
         upsert: mockTx.chatMessage.upsert,
@@ -260,5 +261,87 @@ describe('Chat Routes & RLS Authorization', () => {
         }),
       }),
     );
+  });
+
+  it('returns messageType, sessionId, and metadata in chat history with TEXT default', async () => {
+    const threadId = '22222222-2222-4222-8222-222222222222';
+    prisma.chatParticipant.findUnique.mockResolvedValue({
+      threadId,
+      userId: callerUser.id,
+      leftAt: null,
+    });
+    prisma.chatMessage.findMany.mockResolvedValue([
+      {
+        id: 'card-msg-1',
+        threadId,
+        senderId: callerUser.id,
+        sender: { clerkUserId: callerUser.clerkUserId },
+        text: 'Session request: React',
+        messageType: 'SESSION_CARD',
+        sessionId: 'sess-1',
+        metadata: { sessionId: 'sess-1', skill: 'React', status: 'PENDING' },
+        createdAt: new Date('2026-12-21T10:05:00.000Z'),
+        editedAt: null,
+      },
+      {
+        id: 'text-msg-1',
+        threadId,
+        senderId: callerUser.id,
+        sender: { clerkUserId: callerUser.clerkUserId },
+        text: 'Hey!',
+        createdAt: new Date('2026-12-21T10:00:00.000Z'),
+        editedAt: null,
+      },
+    ]);
+
+    const res = await request(app)
+      .get(`/api/chat/${threadId}/history`)
+      .set('Authorization', 'Bearer valid_token');
+
+    expect(res.status).toBe(200);
+    expect(res.body.data).toHaveLength(2);
+    expect(res.body.data[0]).toMatchObject({
+      messageId: 'text-msg-1',
+      text: 'Hey!',
+      messageType: 'TEXT',
+      sessionId: null,
+      metadata: null,
+    });
+    expect(res.body.data[1]).toMatchObject({
+      messageId: 'card-msg-1',
+      messageType: 'SESSION_CARD',
+      sessionId: 'sess-1',
+      metadata: { sessionId: 'sess-1', skill: 'React', status: 'PENDING' },
+    });
+  });
+
+  it('blocks editing and deleting SESSION_CARD messages via REST routes', async () => {
+    const threadId = '22222222-2222-4222-8222-222222222222';
+    prisma.chatParticipant.findUnique.mockResolvedValue({
+      threadId,
+      userId: callerUser.id,
+      leftAt: null,
+    });
+    prisma.chatMessage.findUnique.mockResolvedValue({
+      id: 'card-msg-1',
+      threadId,
+      senderId: callerUser.id,
+      messageType: 'SESSION_CARD',
+      deletedAt: null,
+    });
+
+    const editRes = await request(app)
+      .patch(`/api/chat/${threadId}/message/card-msg-1`)
+      .set('Authorization', 'Bearer valid_token')
+      .send({ text: 'Tampered' });
+    expect(editRes.status).toBe(403);
+    expect(editRes.body.error).toContain('session card');
+
+    const deleteRes = await request(app)
+      .delete(`/api/chat/${threadId}/message/card-msg-1`)
+      .set('Authorization', 'Bearer valid_token');
+    expect(deleteRes.status).toBe(403);
+    expect(deleteRes.body.error).toContain('session card');
+    expect(prisma.chatMessage.update).not.toHaveBeenCalled();
   });
 });

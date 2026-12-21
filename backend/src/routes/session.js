@@ -13,6 +13,7 @@ const { prisma } = require('../config/prisma');
 const { resolveUser } = require('../utils/userResolver');
 const { getPagination } = require('../utils/pagination');
 const { broadcastToGlobal } = require('../services/chatService');
+const { emitSessionCardToThread } = require('../services/sessionCardService');
 
 const DEFAULT_SESSION_DURATION_MS = 60 * 60 * 1000;
 const VALID_SESSION_STATUSES = new Set(['PENDING', 'UPCOMING', 'COMPLETED', 'CANCELLED', 'REJECTED']);
@@ -266,6 +267,12 @@ router.post('/book', requireAuth, [
 
     const session = txResult.session;
 
+    await emitSessionCardToThread({
+      session,
+      eventType: 'book',
+      actorUserId: learner.id,
+    });
+
     broadcastToGlobal(teacher.clerkUserId, {
       type: 'global_notification',
       subType: 'session_booked',
@@ -381,7 +388,14 @@ router.patch('/:sessionId/accept', requireAuth, async (req, res, next) => {
       return res.status(409).json({ success: false, error: 'Session was already accepted or modified' });
     }
 
-    const meetLink = getSessionMeetLink({ ...session, id: sessionId, status: 'UPCOMING' });
+    const acceptedSession = { ...session, id: sessionId, status: 'UPCOMING' };
+    const meetLink = getSessionMeetLink(acceptedSession);
+
+    await emitSessionCardToThread({
+      session: acceptedSession,
+      eventType: 'accept',
+      actorUserId: session.teacherId,
+    });
 
     broadcastToGlobal(session.learner.clerkUserId, {
       type: 'global_notification',
@@ -491,6 +505,13 @@ router.patch('/:sessionId/reschedule', requireAuth, async (req, res, next) => {
     }
 
     const updated = rescheduleTx.updated;
+    const callerId = isTeacher ? session.teacherId : session.learnerId;
+
+    await emitSessionCardToThread({
+      session: updated,
+      eventType: 'reschedule',
+      actorUserId: callerId,
+    });
 
     const peerClerkId = isTeacher ? session.learner?.clerkUserId : session.teacher?.clerkUserId;
     if (peerClerkId) {
@@ -506,7 +527,6 @@ router.patch('/:sessionId/reschedule', requireAuth, async (req, res, next) => {
       });
     }
 
-    const callerId = isTeacher ? session.teacherId : session.learnerId;
     res.json({
       success: true,
       message: 'Session rescheduled',
@@ -545,6 +565,12 @@ router.patch('/:sessionId/reject', requireAuth, async (req, res, next) => {
     if (updateResult.count === 0) {
       return res.status(409).json({ success: false, error: 'Session was already rejected or modified' });
     }
+
+    await emitSessionCardToThread({
+      session: { ...session, id: sessionId, status: 'REJECTED' },
+      eventType: 'reject',
+      actorUserId: session.teacherId,
+    });
 
     if (session.learner?.clerkUserId) {
       broadcastToGlobal(session.learner.clerkUserId, {
@@ -588,6 +614,15 @@ const handleCompleteSession = async (req, res, next) => {
 
     const result = await completeSession(targetSessionId);
     if (!result.alreadyCompleted) {
+      const isTeacher =
+        Boolean(req.user?.id && req.user.id === session.teacherId) ||
+        Boolean(req.user?.clerkUserId && req.user.clerkUserId === session.teacher?.clerkUserId);
+      const actorUserId = isTeacher ? session.teacherId : session.learnerId;
+      await emitSessionCardToThread({
+        session: { ...session, id: targetSessionId, status: 'COMPLETED', completedAt: new Date() },
+        eventType: 'complete',
+        actorUserId,
+      });
       try {
         await awardSessionComplete(session.teacher.clerkUserId, session.learner.clerkUserId, targetSessionId);
       } catch (_e) { }
@@ -634,7 +669,9 @@ const handleRateSession = async (req, res, next) => {
     }
 
     const isLearner = session.learner.clerkUserId === req.user.clerkUserId || session.learnerId === req.user.id;
-    const isTeacher = session.teacher.clerkUserId === req.user.clerkUserId || session.teacherId === req.user.id;
+    const isTeacher =
+      Boolean(req.user?.id && req.user.id === session.teacherId) ||
+      Boolean(req.user?.clerkUserId && req.user.clerkUserId === session.teacher?.clerkUserId);
 
     if (!isLearner && !isTeacher) {
       return res.status(403).json({ success: false, error: 'Only participants can rate this session' });
@@ -692,6 +729,12 @@ const handleRateSession = async (req, res, next) => {
       return { newRating: computedRating, ratedSessionsCount: count };
     });
 
+    await emitSessionCardToThread({
+      session: { ...session, id: sessionId, completionKey: JSON.stringify(ratingData) },
+      eventType: 'rated',
+      actorUserId: isLearner ? session.learnerId : session.teacherId,
+    });
+
     if (targetUser?.clerkUserId) {
       broadcastToGlobal(targetUser.clerkUserId, {
         type: 'global_notification',
@@ -746,7 +789,15 @@ router.post('/:sessionId/cancel', requireAuth, async (req, res, next) => {
 
     const result = await cancelSession(sessionId);
 
-    const isTeacher = session.teacher.clerkUserId === req.user.clerkUserId || session.teacherId === req.user.id;
+    const isTeacher =
+      Boolean(req.user?.id && req.user.id === session.teacherId) ||
+      Boolean(req.user?.clerkUserId && req.user.clerkUserId === session.teacher?.clerkUserId);
+    await emitSessionCardToThread({
+      session: { ...session, id: sessionId, status: 'CANCELLED' },
+      eventType: 'cancel',
+      actorUserId: isTeacher ? session.teacherId : session.learnerId,
+    });
+
     const peerClerkId = isTeacher ? session.learner?.clerkUserId : session.teacher?.clerkUserId;
     if (peerClerkId) {
       broadcastToGlobal(peerClerkId, {
@@ -794,7 +845,9 @@ router.get('/:sessionId/ics', requireAuth, async (req, res, next) => {
       });
     }
 
-    const isTeacher = session.teacher.clerkUserId === req.user.clerkUserId || session.teacherId === req.user.id;
+    const isTeacher =
+      Boolean(req.user?.id && req.user.id === session.teacherId) ||
+      Boolean(req.user?.clerkUserId && req.user.clerkUserId === session.teacher?.clerkUserId);
     const peer = isTeacher ? session.learner : session.teacher;
 
     const icsContent = generateIcsCalendar(session, peer?.name || 'Peer');
@@ -831,7 +884,9 @@ const handleExportCalendar = async (req, res, next) => {
       });
     }
 
-    const isTeacher = session.teacher.clerkUserId === req.user.clerkUserId || session.teacherId === req.user.id;
+    const isTeacher =
+      Boolean(req.user?.id && req.user.id === session.teacherId) ||
+      Boolean(req.user?.clerkUserId && req.user.clerkUserId === session.teacher?.clerkUserId);
     const peer = isTeacher ? session.learner : session.teacher;
 
     const peerName = peer?.name || 'Peer';

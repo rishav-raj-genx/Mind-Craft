@@ -391,6 +391,7 @@ function initSocketServer(httpServer) {
           senderUid: socket.user?.clerkUserId,
           senderName: socket.user?.name,
           text: trimmedText,
+          messageType: 'TEXT',
           status: persistedDirectly ? 'sent' : 'queued',
           createdAt: nowIso,
         };
@@ -535,6 +536,12 @@ function initSocketServer(httpServer) {
           if (typeof acknowledge === 'function') acknowledge(errPayload);
           return;
         }
+        if (message.messageType === 'SESSION_CARD') {
+          const errPayload = { ok: false, error: 'Cannot edit a session card message' };
+          socket.emit('error', { message: errPayload.error });
+          if (typeof acknowledge === 'function') acknowledge(errPayload);
+          return;
+        }
 
         await prisma.chatMessage.update({
           where: { id: messageId },
@@ -596,6 +603,12 @@ function initSocketServer(httpServer) {
         });
         if (!message || message.threadId !== threadId || message.senderId !== verifiedUserId || message.deletedAt) {
           const errPayload = { ok: false, error: 'Unauthorized or message not found' };
+          socket.emit('error', { message: errPayload.error });
+          if (typeof acknowledge === 'function') acknowledge(errPayload);
+          return;
+        }
+        if (message.messageType === 'SESSION_CARD') {
+          const errPayload = { ok: false, error: 'Cannot delete a session card message' };
           socket.emit('error', { message: errPayload.error });
           if (typeof acknowledge === 'function') acknowledge(errPayload);
           return;
