@@ -4,6 +4,7 @@ import { BarChart2 } from 'lucide-react';
 import { getIstDateKey } from '../utils/istDate';
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const EMPTY_ARRAY = Object.freeze([]);
 
 function extractIstDateKey(value) {
   if (!value) return '';
@@ -59,8 +60,8 @@ export function getCellColorClass(level) {
  * ConsistencyGraph — Shared GitHub-style 52-week activity contribution heatmap.
  */
 export default function ConsistencyGraph({
-  activeDates = [],
-  activityDays = [],
+  activeDates = EMPTY_ARRAY,
+  activityDays = EMPTY_ARRAY,
   streakData = null,
   title = 'Consistency Graph',
   subtitle = 'Past year',
@@ -88,16 +89,20 @@ export default function ConsistencyGraph({
     setTooltip(null);
   }, []);
 
+  // Ignore unstable empty-array fallbacks from callers so unchanged data stays memoized.
+  const resolvedActivityDays = activityDays.length > 0
+    ? activityDays
+    : (streakData?.activityDays || EMPTY_ARRAY);
+  const resolvedActiveDates = activeDates.length > 0
+    ? activeDates
+    : (streakData?.activeDates || EMPTY_ARRAY);
+
   // Normalize incoming activity data into a Map<YYYY-MM-DD, count>
   const activityMap = useMemo(() => {
     const map = new Map();
 
-    const rawDays = activityDays.length > 0
-      ? activityDays
-      : (streakData?.activityDays || []);
-
-    if (rawDays.length > 0) {
-      for (const item of rawDays) {
+    if (resolvedActivityDays.length > 0) {
+      for (const item of resolvedActivityDays) {
         if (!item) continue;
         const dateKey = extractIstDateKey(item);
         if (dateKey) {
@@ -109,11 +114,7 @@ export default function ConsistencyGraph({
       }
     }
 
-    const rawDates = activeDates.length > 0
-      ? activeDates
-      : (streakData?.activeDates || []);
-
-    for (const d of rawDates) {
+    for (const d of resolvedActiveDates) {
       if (!d) continue;
       const dateKey = extractIstDateKey(d);
       if (dateKey && !map.has(dateKey)) {
@@ -122,7 +123,7 @@ export default function ConsistencyGraph({
     }
 
     return map;
-  }, [activeDates, activityDays, streakData]);
+  }, [resolvedActiveDates, resolvedActivityDays]);
 
   // Build 53-week (Sun-Sat) calendar grid ending on the upcoming Saturday of today (IST)
   const { columns, monthHeaders, totalActiveCount } = useMemo(() => {
@@ -235,7 +236,13 @@ export default function ConsistencyGraph({
   // Auto-scroll to the end (most recent month/today) on mount or data changes
   useEffect(() => {
     if (scrollContainerRef.current) {
-      scrollContainerRef.current.scrollLeft = scrollContainerRef.current.scrollWidth;
+      const { scrollWidth, scrollTo } = scrollContainerRef.current;
+      if (typeof scrollTo === 'function') {
+        scrollTo.call(scrollContainerRef.current, { left: scrollWidth, behavior: 'auto' });
+      } else {
+        // Keep the initial jump immediate in environments without Element.scrollTo.
+        scrollContainerRef.current.scrollLeft = scrollWidth;
+      }
     }
   }, [columns]);
 
@@ -260,7 +267,7 @@ export default function ConsistencyGraph({
       <div
         ref={scrollContainerRef}
         onScroll={hideTooltip}
-        className="w-full overflow-x-auto pb-2 scroll-smooth select-none hide-scrollbar"
+        className="w-full overflow-x-auto pb-2 select-none hide-scrollbar"
       >
         <div className="min-w-max flex flex-col py-1">
           {/* Month labels row */}
