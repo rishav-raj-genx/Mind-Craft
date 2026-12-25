@@ -353,8 +353,8 @@ async function recordBadgeEarned(uid, badgeId, badgeName, level = 1) {
   }
 }
 
-async function calculateBadges(uid, { persist = true } = {}) {
-  const user = await resolveUser(uid);
+async function calculateBadges(uid, { persist = true, user: providedUser = null, streakData: providedStreakData = null } = {}) {
+  const user = providedUser || await resolveUser(uid);
   if (!user) {
     const defaultMetrics = {
       profileCompleted: 0,
@@ -425,10 +425,12 @@ async function calculateBadges(uid, { persist = true } = {}) {
           },
         }).catch(() => 0)
       : Promise.resolve(0),
-    calculateStreak(user.clerkUserId).catch(() => ({
-      currentStreak: user.currentStreak || 0,
-      longestStreak: user.longestStreak || 0,
-    })),
+    providedStreakData
+      ? Promise.resolve(providedStreakData)
+      : calculateStreak(user.clerkUserId, { user }).catch(() => ({
+          currentStreak: user.currentStreak || 0,
+          longestStreak: user.longestStreak || 0,
+        })),
     getBadgeHistory(user.id).catch(() => []),
   ]);
 
@@ -500,8 +502,8 @@ async function calculateBadges(uid, { persist = true } = {}) {
   };
 }
 
-async function evaluateAndPersistBadges(uid) {
-  return calculateBadges(uid, { persist: true });
+async function evaluateAndPersistBadges(uid, options = {}) {
+  return calculateBadges(uid, { ...options, persist: true });
 }
 
 module.exports = {

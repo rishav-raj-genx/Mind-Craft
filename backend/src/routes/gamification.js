@@ -25,7 +25,7 @@ const { broadcastToGlobal } = require('../services/chatService');
 router.get('/tokens/:uid', requireAuth, async (req, res, next) => {
   try {
     const { uid } = req.params;
-    let user = await resolveUser(uid);
+    let user = req.user?.id && (uid === req.user.clerkUserId || uid === req.user.id) ? req.user : await resolveUser(uid);
     if (!user) {
       if (uid === req.user.clerkUserId || uid === req.user.id) {
         user = req.user;
@@ -40,8 +40,8 @@ router.get('/tokens/:uid', requireAuth, async (req, res, next) => {
     const after = req.query.after || null;
 
     const [balance, transactions] = await Promise.all([
-      getBalance(user.clerkUserId).catch(() => 0),
-      getTransactionHistory(user.clerkUserId, limit, after).catch(() => []),
+      getBalance(user.clerkUserId, { user }).catch(() => 0),
+      getTransactionHistory(user.clerkUserId, limit, after, { user }).catch(() => []),
     ]);
 
     res.json({
@@ -73,7 +73,7 @@ router.post('/tokens/award/forum', requireAuth, async (req, res, next) => {
       return res.status(403).json({ success: false, error: 'Cannot award forum tokens to another user' });
     }
 
-    const user = await resolveUser(callerClerkId);
+    const user = req.user?.id && (uid === req.user.clerkUserId || uid === req.user.id) ? req.user : await resolveUser(callerClerkId);
     if (!user) {
       return res.status(404).json({ success: false, error: 'User not found' });
     }
@@ -97,7 +97,7 @@ router.post('/tokens/award/forum', requireAuth, async (req, res, next) => {
     const idempotencyKey = `forum_${doubtId}_${acceptedAnswer.id}`;
     const result = await awardForumAnswer(callerClerkId, doubtId, idempotencyKey);
 
-    const streak = await calculateStreak(callerClerkId).catch(() => ({ currentStreak: 0 }));
+    const streak = await calculateStreak(callerClerkId, { user }).catch(() => ({ currentStreak: 0 }));
     let streakBonus = null;
     if ([5, 10, 30].includes(streak.currentStreak) && !result.alreadyAwarded) {
       const todayIST = getIstDateKey(new Date());
@@ -179,21 +179,17 @@ router.post(
 const handleCheckIn = async (req, res, next) => {
   try {
     const uid = req.user.clerkUserId;
-    let user = await resolveUser(uid);
+    let user = req.user?.id && (uid === req.user.clerkUserId || uid === req.user.id) ? req.user : await resolveUser(uid);
     if (!user) {
-      if (req.user?.id) {
-        user = req.user;
-      } else {
-        return res.status(404).json({ success: false, error: 'User not found' });
-      }
+      return res.status(404).json({ success: false, error: 'User not found' });
     }
 
     const now = new Date();
     const todayIST = getIstDateKey(now);
     const checkinKey = `checkin_${user.id}_${todayIST}`;
 
-    const checkInResult = await recordCheckIn(uid, now);
-    const streak = await calculateStreak(uid).catch(() => ({
+    const checkInResult = await recordCheckIn(uid, now, { user });
+    const streak = await calculateStreak(uid, { user }).catch(() => ({
       currentStreak: user.currentStreak || 0,
       longestStreak: user.longestStreak || 0,
       activeDates: [],
@@ -230,7 +226,7 @@ const handleCheckIn = async (req, res, next) => {
     }
 
     try {
-      await evaluateAndPersistBadges(uid);
+      await evaluateAndPersistBadges(uid, { user, streakData: streak });
     } catch (_badgeErr) {
       // non-blocking badge evaluation on check-in
     }
@@ -255,7 +251,7 @@ router.post('/streak/check-in', requireAuth, handleCheckIn);
 router.get('/streak/:uid', requireAuth, async (req, res, next) => {
   try {
     const { uid } = req.params;
-    let user = (uid === req.user.clerkUserId || uid === req.user.id) ? req.user : await resolveUser(uid);
+    let user = req.user?.id && (uid === req.user.clerkUserId || uid === req.user.id) ? req.user : await resolveUser(uid);
     if (!user) {
       if (uid === req.user.clerkUserId || uid === req.user.id) {
         user = req.user;
@@ -267,7 +263,7 @@ router.get('/streak/:uid', requireAuth, async (req, res, next) => {
       return res.status(403).json({ success: false, error: "Cannot fetch another user's streak" });
     }
 
-    const streak = await calculateStreak(user.clerkUserId).catch(() => ({
+    const streak = await calculateStreak(user.clerkUserId, { user }).catch(() => ({
       currentStreak: user.currentStreak || 0,
       longestStreak: user.longestStreak || 0,
       activeDates: [],
@@ -299,7 +295,7 @@ router.get('/streak/:uid', requireAuth, async (req, res, next) => {
 router.get('/badges/:uid', requireAuth, async (req, res, next) => {
   try {
     const { uid } = req.params;
-    let user = (uid === req.user.clerkUserId || uid === req.user.id) ? req.user : await resolveUser(uid);
+    let user = req.user?.id && (uid === req.user.clerkUserId || uid === req.user.id) ? req.user : await resolveUser(uid);
     if (!user) {
       if (uid === req.user.clerkUserId || uid === req.user.id) {
         user = req.user;
