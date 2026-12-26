@@ -58,6 +58,17 @@ jest.mock('../src/services/chatService', () => ({
 
 jest.mock('../src/services/tokenEconomy', () => ({
   awardForumAnswer: jest.fn().mockResolvedValue({}),
+  awardTokens: jest.fn().mockResolvedValue({}),
+}));
+
+jest.mock('../src/services/streakService', () => ({
+  recordCheckIn: jest.fn(),
+  calculateStreak: jest.fn(),
+}));
+
+jest.mock('../src/services/badgeCalculator', () => ({
+  calculateBadges: jest.fn(),
+  evaluateAndPersistBadges: jest.fn().mockResolvedValue([]),
 }));
 
 jest.mock('../src/services/matchingEngine', () => ({
@@ -73,6 +84,8 @@ jest.mock('../src/services/sarvamAI', () => ({
 const { prisma } = require('../src/config/prisma');
 const matchRoutes = require('../src/routes/match');
 const doubtRoutes = require('../src/routes/doubt');
+const gamificationRoutes = require('../src/routes/gamification');
+const { recordCheckIn, calculateStreak } = require('../src/services/streakService');
 const { globalErrorHandler } = require('../src/middleware/errorHandler');
 
 describe('Notification Emissions Contract', () => {
@@ -84,6 +97,7 @@ describe('Notification Emissions Contract', () => {
     app.use(express.json());
     app.use('/api/match', matchRoutes);
     app.use('/api/doubt', doubtRoutes);
+    app.use('/api/gamification', gamificationRoutes);
     app.use(globalErrorHandler);
   });
 
@@ -241,5 +255,45 @@ describe('Notification Emissions Contract', () => {
         }),
       }),
     );
+  });
+
+  it('POST check-in emits global_notification with subType streak_update and route /streak', async () => {
+    prisma.user.findFirst.mockResolvedValue({
+      id: 'db-user-1',
+      clerkUserId: 'clerk-user-1',
+      name: 'Alice',
+      currentStreak: 3,
+      longestStreak: 3,
+    });
+    recordCheckIn.mockResolvedValue({ alreadyCheckedIn: false });
+    calculateStreak.mockResolvedValue({ currentStreak: 4, longestStreak: 4, activeDates: [], grid: [] });
+
+    const res = await request(app).post('/api/gamification/streak/checkin').send({});
+
+    expect(res.status).toBe(200);
+    expect(mockBroadcastToGlobal).toHaveBeenCalledTimes(1);
+    expect(mockBroadcastToGlobal).toHaveBeenCalledWith(
+      'clerk-user-1',
+      expect.objectContaining({
+        type: 'global_notification',
+        subType: 'streak_update',
+        notification: expect.objectContaining({ title: 'Streak Increased! 🔥' }),
+        data: expect.objectContaining({
+          id: expect.stringMatching(/^streak-4-\d{4}-\d{2}-\d{2}$/),
+          route: '/streak',
+        }),
+      }),
+    );
+  });
+
+  it('POST check-in emits nothing when the user already checked in today', async () => {
+    prisma.user.findFirst.mockResolvedValue({ id: 'db-user-1', clerkUserId: 'clerk-user-1', name: 'Alice' });
+    recordCheckIn.mockResolvedValue({ alreadyCheckedIn: true });
+    calculateStreak.mockResolvedValue({ currentStreak: 4, longestStreak: 4, activeDates: [], grid: [] });
+
+    const res = await request(app).post('/api/gamification/streak/checkin').send({});
+
+    expect(res.status).toBe(200);
+    expect(mockBroadcastToGlobal).not.toHaveBeenCalled();
   });
 });

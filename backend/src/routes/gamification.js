@@ -214,17 +214,19 @@ const handleCheckIn = async (req, res, next) => {
           streakBonus = await awardStreakBonus(uid, streak.currentStreak, streakBonusKey);
         }
         broadcastToGlobal(uid, {
-          type: 'global_new_message',
+          type: 'global_notification',
+          subType: 'streak_update',
           notification: {
             title: 'Streak Increased! 🔥',
             body: `You're now on a ${streak.currentStreak} day streak! Keep going!`,
           },
           data: {
             type: 'streak_update',
-            id: `streak-${streak.currentStreak}`,
+            id: `streak-${streak.currentStreak}-${todayIST}`,
             route: '/streak',
             matchId: '',
           },
+          timestamp: Date.now(),
         });
       }
     }
