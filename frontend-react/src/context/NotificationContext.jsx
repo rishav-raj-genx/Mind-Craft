@@ -433,6 +433,8 @@ export const NotificationProvider = ({ children }) => {
         category = CATEGORIES.SESSION;
       } else if (subType === 'new_review') {
         category = CATEGORIES.REVIEW;
+      } else if (subType === 'streak_update') {
+        category = CATEGORIES.GAMIFICATION;
       }
 
       const notifId = isMatchRequest && data.data?.requestId

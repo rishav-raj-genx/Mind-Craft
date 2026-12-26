@@ -113,6 +113,7 @@ describe('NotificationSubtypes & Inbox Hydration', () => {
               }
             />
             <Route path="/forum" element={<LocationDisplay />} />
+            <Route path="/streak" element={<LocationDisplay />} />
             <Route path="/chat/:matchId" element={<LocationDisplay />} />
           </Routes>
         </NotificationProvider>
@@ -168,6 +169,41 @@ describe('NotificationSubtypes & Inbox Hydration', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('location-display').textContent).toBe('/forum?doubtId=doubt-2');
+    });
+  });
+
+  it('files a streak_update under Gamification, not Messages, and opens /streak', async () => {
+    renderNotificationsPage();
+
+    await waitFor(() => {
+      expect(mockSocketHandlers.global_notification).toBeDefined();
+    });
+
+    act(() => {
+      mockSocketHandlers.global_notification({
+        type: 'global_notification',
+        subType: 'streak_update',
+        timestamp: 1000,
+        notification: {
+          title: 'Streak Increased! 🔥',
+          body: "You're now on a 4 day streak! Keep going!",
+        },
+        data: { type: 'streak_update', id: 'streak-4-2026-11-26', route: '/streak', matchId: '' },
+      });
+    });
+
+    // The toast shows the same text, so look for the label of the card.
+    const card = { selector: 'span' };
+    expect(await screen.findByText('Streak Increased! 🔥', card)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Messages' }));
+    expect(screen.queryByText('Streak Increased! 🔥', card)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Gamification' }));
+    fireEvent.click(screen.getByText('Streak Increased! 🔥', card));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location-display').textContent).toBe('/streak');
     });
   });
 
