@@ -53,8 +53,6 @@ async function resolveUser(identifier, options = {}) {
   }
 
   return null;
-
-  return null;
 }
 
 /**

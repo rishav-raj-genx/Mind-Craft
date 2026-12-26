@@ -10,20 +10,20 @@ const { resolveUser } = require('../utils/userResolver');
 const { getIstDateKey, getIstDayOfWeek, toIstActivityDate } = require('../utils/istDate');
 
 const BADGE_MILESTONES = [
-  { days: 3,   name: 'Spark Starter',    emoji: '🌱', icon: 'Sprout',    level: 1, freezeReward: 1 },
-  { days: 7,   name: 'Week Warrior',     emoji: '⚡', icon: 'Zap',       level: 2, freezeReward: 1 },
-  { days: 14,  name: 'Fortnight Focus',  emoji: '🔥', icon: 'Flame',     level: 3, freezeReward: 1 },
-  { days: 30,  name: 'Monthly Master',   emoji: '🏆', icon: 'Trophy',    level: 4, freezeReward: 1 },
-  { days: 60,  name: 'Discipline King',  emoji: '💎', icon: 'Diamond',   level: 5, freezeReward: 1 },
-  { days: 100, name: 'Century Legend',   emoji: '👑', icon: 'Crown',     level: 6, freezeReward: 2 },
+  { days: 3, name: 'Spark Starter', emoji: '🌱', icon: 'Sprout', level: 1, freezeReward: 1 },
+  { days: 7, name: 'Week Warrior', emoji: '⚡', icon: 'Zap', level: 2, freezeReward: 1 },
+  { days: 14, name: 'Fortnight Focus', emoji: '🔥', icon: 'Flame', level: 3, freezeReward: 1 },
+  { days: 30, name: 'Monthly Master', emoji: '🏆', icon: 'Trophy', level: 4, freezeReward: 1 },
+  { days: 60, name: 'Discipline King', emoji: '💎', icon: 'Diamond', level: 5, freezeReward: 1 },
+  { days: 100, name: 'Century Legend', emoji: '👑', icon: 'Crown', level: 6, freezeReward: 2 },
 ];
 
 function toDateString(date = new Date()) {
   return getIstDateKey(date);
 }
 
-async function recordCheckIn(uid, now = new Date()) {
-  const user = await resolveUser(uid);
+async function recordCheckIn(uid, now = new Date(), options = {}) {
+  const user = options.user || await resolveUser(uid);
   if (!user) throw Object.assign(new Error('User not found'), { statusCode: 404 });
 
   const dateStr = getIstDateKey(now);
@@ -43,8 +43,8 @@ async function recordCheckIn(uid, now = new Date()) {
   return { alreadyCheckedIn: Boolean(existing), dateKey: dateStr };
 }
 
-async function calculateStreak(uid) {
-  const user = await resolveUser(uid);
+async function calculateStreak(uid, options = {}) {
+  const user = options.user || await resolveUser(uid);
   if (!user) {
     return {
       currentStreak: 0,
@@ -107,7 +107,7 @@ async function calculateStreak(uid) {
       longestStreak: effectiveLongest,
       totalActiveDays,
     },
-  }).catch(() => {});
+  }).catch(() => { });
 
   return {
     currentStreak,

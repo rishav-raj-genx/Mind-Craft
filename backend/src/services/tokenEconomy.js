@@ -256,7 +256,7 @@ async function awardStreakBonus(uid, streakDays, key = null) {
   const milestones = [
     { days: 30, tokens: TOKENS_STREAK_30, label: '30_day_streak' },
     { days: 10, tokens: TOKENS_STREAK_10, label: '10_day_streak' },
-    { days: 5,  tokens: TOKENS_STREAK_5,  label: '5_day_streak' },
+    { days: 5, tokens: TOKENS_STREAK_5, label: '5_day_streak' },
   ];
 
   const milestone = milestones.find((m) => streakDays === m.days);
@@ -271,16 +271,16 @@ async function awardStreakBonus(uid, streakDays, key = null) {
   });
 }
 
-async function getBalance(uid) {
-  const user = await resolveUser(uid);
+async function getBalance(uid, options = {}) {
+  const user = options.user || await resolveUser(uid);
   if (!user) {
     return 0;
   }
   return user.mindTokens;
 }
 
-async function getTransactionHistory(uid, limit = 20, startAfterTimestamp = null) {
-  const user = await resolveUser(uid);
+async function getTransactionHistory(uid, limit = 20, startAfterTimestamp = null, options = {}) {
+  const user = options.user || await resolveUser(uid);
   if (!user) {
     return [];
   }
