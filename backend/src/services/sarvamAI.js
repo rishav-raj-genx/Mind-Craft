@@ -419,7 +419,8 @@ async function transcribeAudio(audioBuffer, originalName, mimeType, options = {}
       code: 'AUDIO_TOO_LARGE',
     });
   }
-  if (!API_KEY) {
+  const apiKey = getApiKey();
+  if (!apiKey) {
     throw Object.assign(
       new Error('Sarvam AI API key not configured. Set SARVAM_API_KEY in .env'),
       { statusCode: 503 },
@@ -441,7 +442,7 @@ async function transcribeAudio(audioBuffer, originalName, mimeType, options = {}
       () => axios.post(STT_URL, form, withAxiosTimeout({
         headers: {
           ...form.getHeaders(),
-          'api-subscription-key': API_KEY,
+          'api-subscription-key': apiKey,
         },
         maxContentLength: 20 * 1024 * 1024,
       }, Number(process.env.SARVAM_STT_TIMEOUT_MS || 30_000))),
@@ -556,13 +557,13 @@ async function generateStudyHint(doubt, options = {}) {
       temperature: isSpecificRetry ? 0.45 : 0.25,
       reasoning_effort: 'none',
       max_tokens: 220,
-    }, {
+    }, withAxiosTimeout({
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'api-subscription-key': apiKey,
         'Content-Type': 'application/json',
       },
-    }, withAxiosTimeout({}, Number(process.env.SARVAM_CHAT_TIMEOUT_MS || 10_000)));
+    }, Number(process.env.SARVAM_CHAT_TIMEOUT_MS || 10_000)));
 
     const response = await requestWithRetry(request, {
       attempts: Number(process.env.SARVAM_CHAT_MAX_ATTEMPTS || 3),

@@ -5,7 +5,7 @@ jest.mock('axios', () => ({
 process.env.SARVAM_API_KEY = 'test-key';
 
 const axios = require('axios');
-const { transcribeAudio } = require('../src/services/sarvamAI');
+const { generateStudyHint, transcribeAudio } = require('../src/services/sarvamAI');
 
 describe('Sarvam AI service resilience', () => {
   beforeEach(() => {
@@ -27,6 +27,40 @@ describe('Sarvam AI service resilience', () => {
     const result = await transcribeAudio(Buffer.from('audio'), 'voice.wav', 'audio/wav');
     expect(result.transcript).toBe('hello');
     expect(axios.post).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends the study hint request with a timeout', async () => {
+    axios.post.mockReset();
+    axios.post.mockResolvedValue({
+      data: { choices: [{ message: { content: 'English: Compare the units on both sides.\nHindi: दोनों ओर की इकाइयों की तुलना करें।' } }] },
+    });
+    const before = process.env.SARVAM_CHAT_TIMEOUT_MS;
+    process.env.SARVAM_CHAT_TIMEOUT_MS = '4321';
+    try {
+      await generateStudyHint({ title: 'Units in F = ma', content: 'Which unit does force have?', tag: 'physics' });
+    } finally {
+      if (before === undefined) delete process.env.SARVAM_CHAT_TIMEOUT_MS;
+      else process.env.SARVAM_CHAT_TIMEOUT_MS = before;
+    }
+
+    expect(axios.post).toHaveBeenCalled();
+    for (const args of axios.post.mock.calls) {
+      expect(args).toHaveLength(3);
+      expect(args[2].timeout).toBe(4321);
+      expect(args[2].headers.Authorization).toBe('Bearer test-key');
+    }
+  });
+
+  it('transcribes with the API key that is set at the time of the request', async () => {
+    axios.post.mockReset();
+    axios.post.mockResolvedValue({ data: { transcript: 'hello' } });
+    process.env.SARVAM_API_KEY = 'new-key';
+    try {
+      await transcribeAudio(Buffer.from('audio'), 'voice.wav', 'audio/wav');
+    } finally {
+      process.env.SARVAM_API_KEY = 'test-key';
+    }
+    expect(axios.post.mock.calls[0][2].headers['api-subscription-key']).toBe('new-key');
   });
 
   it('does NOT retry permanent 4xx errors (400, 401, 403, 413)', async () => {
