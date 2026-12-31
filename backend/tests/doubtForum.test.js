@@ -371,7 +371,7 @@ describe('Doubt Forum Remediation & Rate Limiting', () => {
       create: { width: 1600, height: 900, channels: 3, background: { r: 40, g: 120, b: 220 } },
     }).png().toBuffer();
 
-    prisma.user.findMany.mockResolvedValue([{ clerkUserId: 'peer-clerk-2' }]);
+    prisma.user.findMany.mockResolvedValue([{ id: 'peer-id-2' }]);
     generateStudyHint.mockResolvedValue({
       hint: 'English: Add 2 and 2 to get 4.\nHindi: 2 और 2 जोड़ने पर 4 मिलता है।',
       model: 'sarvam-30b',
@@ -431,8 +431,18 @@ describe('Doubt Forum Remediation & Rate Limiting', () => {
 
     await new Promise((r) => setTimeout(r, 30));
 
-    expect(broadcastToGlobal).toHaveBeenCalledWith(
-      'peer-clerk-2',
+    expect(prisma.user.findMany).toHaveBeenCalledWith({
+      where: { id: { not: mockUser.id }, deletedAt: null },
+      select: { id: true },
+      take: 50,
+    });
+    expect(broadcastToGlobal).not.toHaveBeenCalled();
+    expect(prisma.user.findFirst).not.toHaveBeenCalledWith(
+      expect.objectContaining({ select: { id: true } }),
+    );
+    expect(mockEmitToUser).toHaveBeenCalledWith(
+      'peer-id-2',
+      'global_forum_doubt',
       expect.objectContaining({
         type: 'global_forum_doubt',
         subType: 'new_doubt',
@@ -471,5 +481,97 @@ describe('Doubt Forum Remediation & Rate Limiting', () => {
     expect(res.status).toBe(415);
     expect(res.body.success).toBe(false);
     expect(prisma.doubt.create).not.toHaveBeenCalled();
+  });
+
+  it('POST /api/doubt fans out directly via emitToUser for 50 recipients without broadcastToGlobal or findFirst lookups', async () => {
+    const recipients = Array.from({ length: 50 }, (_, idx) => ({ id: `peer-id-${idx + 1}` }));
+    const createdId = '55555555-5555-4555-8555-555555555555';
+
+    prisma.user.findMany.mockResolvedValue(recipients);
+    prisma.doubt.create.mockResolvedValue({ id: createdId });
+    prisma.doubt.findUnique.mockResolvedValue(makeDbDoubt({
+      id: createdId,
+      title: 'Binary search bounds',
+      content: 'When should I use <= vs < in binary search?',
+      primaryTag: '#DSA',
+    }));
+    prisma.doubt.update.mockResolvedValue({});
+    generateStudyHint.mockResolvedValue({
+      hint: 'Check loop invariants.',
+      model: 'sarvam-30b',
+      usage: { total_tokens: 10 },
+      fallback: false,
+    });
+
+    const res = await request(app)
+      .post('/api/doubt')
+      .set('Authorization', 'Bearer valid-test-token')
+      .send({
+        title: 'Binary search bounds',
+        content: 'When should I use <= vs < in binary search?',
+        tag: '#DSA',
+      });
+
+    expect(res.status).toBe(201);
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(broadcastToGlobal).not.toHaveBeenCalled();
+    expect(prisma.user.findFirst).not.toHaveBeenCalledWith(
+      expect.objectContaining({ select: { id: true } }),
+    );
+    const doubtBroadcastCalls = mockEmitToUser.mock.calls.filter(
+      ([, event]) => event === 'global_forum_doubt',
+    );
+    expect(doubtBroadcastCalls).toHaveLength(50);
+    expect(doubtBroadcastCalls[0][0]).toBe('peer-id-1');
+    expect(doubtBroadcastCalls[49][0]).toBe('peer-id-50');
+  });
+
+  it('POST /api/doubt succeeds even when emitToUser throws during broadcast', async () => {
+    const createdId = '66666666-6666-4666-8666-666666666666';
+    prisma.user.findMany.mockResolvedValue([{ id: 'peer-id-1' }, { id: 'peer-id-2' }]);
+    prisma.doubt.create.mockResolvedValue({ id: createdId });
+    prisma.doubt.findUnique.mockResolvedValue(makeDbDoubt({
+      id: createdId,
+      title: 'Offline socket test',
+      content: 'Ensure broadcast failure does not abort subsequent recipients.',
+      primaryTag: '#DSA',
+    }));
+    prisma.doubt.update.mockResolvedValue({});
+    generateStudyHint.mockResolvedValue({
+      hint: 'Fallback hint.',
+      model: 'sarvam-30b',
+      usage: { total_tokens: 8 },
+      fallback: false,
+    });
+    mockEmitToUser.mockImplementation((targetId, event) => {
+      if (event === 'global_forum_doubt' && targetId === 'peer-id-1') {
+        throw new Error('Socket.io server is not initialized');
+      }
+    });
+
+    try {
+      const res = await request(app)
+        .post('/api/doubt')
+        .set('Authorization', 'Bearer valid-test-token')
+        .send({
+          title: 'Offline socket test',
+          content: 'Ensure broadcast failure does not abort subsequent recipients.',
+          tag: '#DSA',
+        });
+
+      expect(res.status).toBe(201);
+      await new Promise((r) => setTimeout(r, 30));
+
+      expect(broadcastToGlobal).not.toHaveBeenCalled();
+      const doubtBroadcastCalls = mockEmitToUser.mock.calls.filter(
+        ([, event]) => event === 'global_forum_doubt',
+      );
+      expect(doubtBroadcastCalls).toHaveLength(2);
+      expect(doubtBroadcastCalls[0][0]).toBe('peer-id-1');
+      expect(doubtBroadcastCalls[1][0]).toBe('peer-id-2');
+    } finally {
+      mockEmitToUser.mockImplementation(() => {});
+    }
   });
 });

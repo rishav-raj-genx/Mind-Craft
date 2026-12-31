@@ -113,12 +113,22 @@ const AIAssistHint = ({ hint, status, error }) => {
 const ImageSlideshowModal = ({ images = [], startIndex = 0, onClose }) => {
   const [index, setIndex] = useState(startIndex);
   const current = images[index];
+  const hasCurrent = Boolean(current);
 
   useEffect(() => {
     // The viewer can be reused for a different selected image.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setIndex(startIndex);
   }, [startIndex]);
+
+  useEffect(() => {
+    if (!hasCurrent) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [hasCurrent]);
 
   useEffect(() => {
     const handleKeyDown = (e) => {
@@ -198,6 +208,8 @@ const DoubtImageGrid = ({ images = [], onImageOpen }) => {
           <img
             src={img.dataUri}
             alt={`Doubt attachment ${idx + 1}`}
+            loading="lazy"
+            decoding="async"
             className="w-full h-full object-cover group-hover/img:scale-[1.02] transition-transform duration-200"
           />
           {visible.length > 1 && (
@@ -542,7 +554,7 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
             <input
               ref={imageInputRef}
               type="file"
-              accept="image/*"
+              accept="image/jpeg,image/png,image/webp"
               multiple
               className="hidden"
               onChange={handleImageSelect}

@@ -331,25 +331,31 @@ router.post(
       // Broadcast new doubt to active users
       prisma.user.findMany({
         where: { id: { not: user.id }, deletedAt: null },
-        select: { clerkUserId: true },
+        select: { id: true },
         take: 50,
       }).then((recipients) => {
+        const payload = {
+          type: 'global_forum_doubt',
+          subType: 'new_doubt',
+          notification: {
+            title: 'New Doubt Posted',
+            body: `${user.name} asked: "${formatted.title}"`,
+          },
+          data: {
+            doubtId: formatted.id,
+            authorUid: user.clerkUserId,
+            authorName: user.name,
+            title: formatted.title,
+            route: `/forum?doubtId=${formatted.id}`,
+          },
+        };
         recipients.forEach((r) => {
-          broadcastToGlobal(r.clerkUserId, {
-            type: 'global_forum_doubt',
-            subType: 'new_doubt',
-            notification: {
-              title: 'New Doubt Posted',
-              body: `${user.name} asked: "${formatted.title}"`,
-            },
-            data: {
-              doubtId: formatted.id,
-              authorUid: user.clerkUserId,
-              authorName: user.name,
-              title: formatted.title,
-              route: `/forum?doubtId=${formatted.id}`,
-            },
-          });
+          if (!r?.id) return;
+          try {
+            emitToUser(r.id, 'global_forum_doubt', payload);
+          } catch (_err) {
+            // Gracefully handle offline or uninitialized socket server
+          }
         });
       }).catch(() => { });
 

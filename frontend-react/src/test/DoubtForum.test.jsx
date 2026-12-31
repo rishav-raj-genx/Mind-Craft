@@ -355,4 +355,74 @@ describe('DoubtForum Component', () => {
       expect(mutateAsync).toHaveBeenCalledWith('doubt-2');
     });
   });
+
+  it('lazy-loads doubt image thumbnails with async decoding', () => {
+    doubtHooks.useDoubts.mockReturnValue({
+      data: {
+        data: [{
+          ...mockDoubts[0],
+          images: [
+            { id: 'img-1', dataUri: 'data:image/webp;base64,AAA' },
+            { id: 'img-2', dataUri: 'data:image/webp;base64,BBB' },
+          ],
+        }],
+      },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+
+    renderComponent();
+
+    const thumb1 = screen.getByAltText('Doubt attachment 1');
+    const thumb2 = screen.getByAltText('Doubt attachment 2');
+    expect(thumb1).toHaveAttribute('loading', 'lazy');
+    expect(thumb1).toHaveAttribute('decoding', 'async');
+    expect(thumb2).toHaveAttribute('loading', 'lazy');
+    expect(thumb2).toHaveAttribute('decoding', 'async');
+  });
+
+  it('restricts AddDoubtModal image picker to JPEG, PNG, and WebP', () => {
+    renderComponent();
+    fireEvent.click(screen.getByRole('button', { name: /ask a doubt/i }));
+
+    const fileInput = document.querySelector('input[type="file"]');
+    expect(fileInput).not.toBeNull();
+    expect(fileInput).toHaveAttribute('accept', 'image/jpeg,image/png,image/webp');
+  });
+
+  it('locks body scroll while ImageSlideshowModal is open and restores previous overflow on close', () => {
+    document.body.style.overflow = '';
+    doubtHooks.useDoubts.mockReturnValue({
+      data: {
+        data: [{
+          ...mockDoubts[0],
+          images: [{ id: 'img-1', dataUri: 'data:image/webp;base64,AAA' }],
+        }],
+      },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+
+    const { unmount } = renderComponent();
+    expect(document.body.style.overflow).toBe('');
+
+    fireEvent.click(screen.getByRole('button', { name: 'View attachment 1 of 1' }));
+    expect(document.body.style.overflow).toBe('hidden');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close image preview' }));
+    expect(document.body.style.overflow).toBe('');
+
+    // Reopening over a modal that already locked scroll must keep it locked on close.
+    document.body.style.overflow = 'hidden';
+    fireEvent.click(screen.getByRole('button', { name: 'View attachment 1 of 1' }));
+    expect(document.body.style.overflow).toBe('hidden');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close image preview' }));
+    expect(document.body.style.overflow).toBe('hidden');
+
+    document.body.style.overflow = '';
+    unmount();
+  });
 });
