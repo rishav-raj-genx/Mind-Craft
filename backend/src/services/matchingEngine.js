@@ -102,7 +102,9 @@ async function findAnyMatches(uid, limit = DEFAULT_LIMIT, offset = 0) {
       name: true,
       photoUrl: true,
       collegeId: true,
+      college: { select: { name: true } },
       departmentId: true,
+      department: { select: { name: true } },
       year: true,
       averageRating: true,
       totalSessions: true,
@@ -111,6 +113,8 @@ async function findAnyMatches(uid, limit = DEFAULT_LIMIT, offset = 0) {
 
   return rows.map((row) => normalizeMatch({
     ...row,
+    collegeName: row.college?.name || '',
+    departmentName: row.department?.name || '',
     sharedSkills: [],
     sharedSkillCount: 0,
     activityScore: 0,
@@ -238,19 +242,40 @@ async function queryMatches(uid, options = {}) {
     overlap AS (
       SELECT
         candidate."userId" AS candidate_id,
-        LOWER(TRIM(s.name)) AS normalized_skill_name,
+        s."normalizedName" AS normalized_skill_name,
         s.name AS name,
         candidate.kind AS candidate_kind,
         requested.kind AS requested_kind
       FROM "UserSkill" requested
       JOIN "Skill" req ON req.id = requested."skillId"
-      JOIN "Skill" s ON LOWER(TRIM(s.name)) = LOWER(TRIM(req.name))
+      JOIN "Skill" s
+        ON s."normalizedName" = req."normalizedName"
       JOIN "UserSkill" candidate
         ON candidate."skillId" = s.id
        AND candidate.kind <> requested.kind
       WHERE requested."userId" = ${requester.id}::uuid
         AND candidate."userId" <> ${requester.id}::uuid
-        AND (${skillFilter}::text IS NULL OR LOWER(TRIM(s.name)) = LOWER(TRIM(${skillFilter}::text)))
+        AND req."normalizedName" IS NOT NULL
+        AND s."normalizedName" IS NOT NULL
+        AND (${skillFilter}::text IS NULL OR s."normalizedName" = ${skillFilter}::text)
+      UNION ALL
+      SELECT
+        candidate."userId" AS candidate_id,
+        COALESCE(s."normalizedName", LOWER(TRIM(s.name))) AS normalized_skill_name,
+        s.name AS name,
+        candidate.kind AS candidate_kind,
+        requested.kind AS requested_kind
+      FROM "UserSkill" requested
+      JOIN "Skill" req ON req.id = requested."skillId"
+      JOIN "Skill" s
+        ON LOWER(TRIM(s.name)) = LOWER(TRIM(req.name))
+      JOIN "UserSkill" candidate
+        ON candidate."skillId" = s.id
+       AND candidate.kind <> requested.kind
+      WHERE requested."userId" = ${requester.id}::uuid
+        AND candidate."userId" <> ${requester.id}::uuid
+        AND (req."normalizedName" IS NULL OR s."normalizedName" IS NULL)
+        AND (${skillFilter}::text IS NULL OR COALESCE(s."normalizedName", LOWER(TRIM(s.name))) = ${skillFilter}::text)
     ),
     grouped AS (
       SELECT

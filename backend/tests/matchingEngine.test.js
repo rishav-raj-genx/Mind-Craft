@@ -189,18 +189,24 @@ const mockQueryRaw = jest.fn(async (sqlObj) => {
 
   // Extract filter parameters encoded in queryMatches
   // values order in queryMatches:
-  // [0]=requester.id, [1]=requester.id, [2]=requester.id, [3]=skillFilter, [4]=skillFilter,
-  // [5]=sameCollegeOnly, [6]=collegeFilter, [7]=collegeFilter, [8]=collegeFilter,
-  // [9]=departmentFilter, [10]=departmentFilter, [11]=departmentFilter,
-  // [12]=yearFilter, [13]=yearFilter, [14]=minRating, [15]=minRating, ...
+  // [0]=requester.id,
+  // [1..4]=overlap indexed branch (requester.id, requester.id, skillFilter, skillFilter),
+  // [5..8]=overlap null-fallback branch (requester.id, requester.id, skillFilter, skillFilter),
+  // [9]=sameCollegeOnly, [10..12]=collegeFilter, [13..15]=departmentFilter,
+  // [16..17]=yearFilter, [18..19]=minRating, ...
   const skillFilter = values[3] || null;
-  const sameCollegeOnly = Boolean(values[5]);
-  const collegeFilter = values[6] || null;
-  const departmentFilter = values[9] || null;
-  const yearFilter = values[12] || null;
-  const minRating = Number(values[14] || 0);
+  const sameCollegeOnly = Boolean(values[9]);
+  const collegeFilter = values[10] || null;
+  const departmentFilter = values[13] || null;
+  const yearFilter = values[16] || null;
+  const minRating = Number(values[18] || 0);
 
-  const usesCaseInsensitiveJoin = sqlText.includes('LOWER(TRIM(s.name)) = LOWER(TRIM(req.name))');
+  const usesNormalizedJoin = sqlText.includes('s."normalizedName" = req."normalizedName"')
+    && sqlText.includes('req."normalizedName" IS NOT NULL')
+    && sqlText.includes('s."normalizedName" IS NOT NULL');
+  const usesNullFallbackBranch = sqlText.includes('UNION ALL')
+    && sqlText.includes('(req."normalizedName" IS NULL OR s."normalizedName" IS NULL)')
+    && sqlText.includes('LOWER(TRIM(s.name)) = LOWER(TRIM(req.name))');
 
   const reqSkills = dbUserSkills.filter((us) => us.userId === requesterId);
   const results = [];
@@ -241,11 +247,19 @@ const mockQueryRaw = jest.fn(async (sqlObj) => {
         if (candUs.kind === reqUs.kind) continue;
         const reqName = reqUs.skill?.name || '';
         const candName = candUs.skill?.name || '';
-        const skillsMatch = usesCaseInsensitiveJoin
-          ? reqName.trim().toLowerCase() === candName.trim().toLowerCase()
-          : reqUs.skillId === candUs.skillId;
+        const reqNorm = reqUs.skill?.normalizedName ?? null;
+        const candNorm = candUs.skill?.normalizedName ?? null;
+        const matchedByNormalized = usesNormalizedJoin
+          && reqNorm !== null
+          && candNorm !== null
+          && candNorm === reqNorm;
+        const matchedByFallback = usesNullFallbackBranch
+          && (reqNorm === null || candNorm === null)
+          && reqName.trim().toLowerCase() === candName.trim().toLowerCase();
+        const skillsMatch = matchedByNormalized || matchedByFallback || reqUs.skillId === candUs.skillId;
         if (!skillsMatch) continue;
-        if (skillFilter && candName.trim().toLowerCase() !== String(skillFilter).trim().toLowerCase()) {
+        const effectiveNormalized = candNorm ?? candName.trim().toLowerCase();
+        if (skillFilter && effectiveNormalized !== String(skillFilter).trim().toLowerCase()) {
           continue;
         }
         matchedNames.add(candName);
@@ -514,9 +528,18 @@ describe('Peer Matching Engine, Cache Invalidation, Filter Sync & Match Request 
     expect(matches[0].tutor.department).toBe('Computer Science');
     expect(matches[0].sharedSkills).toEqual(['DSA']);
 
-    // Verify SQL query uses LOWER(TRIM(s.name)) = LOWER(TRIM(req.name))
+    // Verify overlap CTE uses indexed normalizedName equality on the primary branch
+    // and keeps the LOWER(TRIM(...)) fallback strictly scoped to NULL normalizedName rows
     const rawSqlStrings = mockQueryRaw.mock.calls[0][0].strings.join('?');
-    expect(rawSqlStrings).toContain('LOWER(TRIM(s.name)) = LOWER(TRIM(req.name))');
+    const [indexedBranch = '', fallbackBranch = ''] = rawSqlStrings.split('UNION ALL');
+    expect(indexedBranch).toContain('s."normalizedName" = req."normalizedName"');
+    expect(indexedBranch).toContain('req."normalizedName" IS NOT NULL');
+    expect(indexedBranch).toContain('s."normalizedName" IS NOT NULL');
+    expect(indexedBranch).not.toContain('LOWER(TRIM(');
+    expect(indexedBranch).not.toContain('COALESCE(');
+    expect(indexedBranch).toContain('s."normalizedName" = ?::text');
+    expect(fallbackBranch).toContain('(req."normalizedName" IS NULL OR s."normalizedName" IS NULL)');
+    expect(fallbackBranch).toContain('LOWER(TRIM(s.name)) = LOWER(TRIM(req.name))');
 
     // Register/update profile with mixed-case duplicate skills -> normalized to .trim().toLowerCase()
     mockAuthActor = { id: USER_B_ID, clerkUserId: USER_B_CLERK, uid: USER_B_CLERK, name: 'User B' };
@@ -684,5 +707,108 @@ describe('Peer Matching Engine, Cache Invalidation, Filter Sync & Match Request 
     expect(emptySortRes.status).toBe(200);
     expect(emptySortRes.body.data).toEqual([]);
     expect(mockPrisma.user.findMany).not.toHaveBeenCalled();
+  });
+
+  it('projects college and department names in findAnyMatches and defaults missing relations to empty strings', async () => {
+    const USER_NO_REL_ID = '44444444-4444-4444-8444-444444444444';
+    const USER_DELETED_ID = '55555555-5555-4555-8555-555555555555';
+
+    dbUsers.set(USER_NO_REL_ID, {
+      id: USER_NO_REL_ID,
+      clerkUserId: 'user_no_rel_clerk',
+      email: 'norel@example.com',
+      name: 'No Rel User',
+      photoUrl: null,
+      collegeId: null,
+      college: null,
+      departmentId: null,
+      department: null,
+      year: '1',
+      averageRating: 3.5,
+      totalSessions: 1,
+      deletedAt: null,
+    });
+    dbUsers.set(USER_DELETED_ID, {
+      id: USER_DELETED_ID,
+      clerkUserId: 'user_deleted_clerk',
+      email: 'deleted@example.com',
+      name: 'Deleted User',
+      photoUrl: null,
+      collegeId: null,
+      college: null,
+      departmentId: null,
+      department: null,
+      year: '1',
+      averageRating: 5.0,
+      totalSessions: 99,
+      deletedAt: new Date('2026-01-02T00:00:00Z'),
+    });
+
+    mockPrisma.user.findMany.mockImplementationOnce(async ({ where, select }) => Array.from(dbUsers.values())
+      .filter((u) => u.id !== where?.id?.not && (where?.deletedAt === undefined || u.deletedAt === where.deletedAt))
+      .sort((a, b) => Number(b.averageRating) - Number(a.averageRating))
+      .map((u) => {
+        const projected = {};
+        for (const [key, spec] of Object.entries(select || {})) {
+          if (spec === true) {
+            projected[key] = u[key];
+          } else if (spec?.select && u[key]) {
+            projected[key] = {};
+            for (const [nestedKey, nestedFlag] of Object.entries(spec.select)) {
+              if (nestedFlag === true) projected[key][nestedKey] = u[key][nestedKey];
+            }
+          } else if (spec?.select) {
+            projected[key] = null;
+          }
+        }
+        return projected;
+      }));
+
+    const matches = await matchingEngine.findAnyMatches(USER_A_CLERK, 10, 0);
+
+    expect(mockPrisma.user.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      select: expect.objectContaining({
+        college: { select: { name: true } },
+        department: { select: { name: true } },
+      }),
+    }));
+    expect(matches).toHaveLength(2);
+    expect(matches[0].tutor.uid).toBe(USER_B_CLERK);
+    expect(matches[0].tutor.college).toBe('Stanford');
+    expect(matches[0].tutor.department).toBe('Computer Science');
+    expect(matches[1].tutor.uid).toBe('user_no_rel_clerk');
+    expect(matches[1].tutor.college).toBe('');
+    expect(matches[1].tutor.department).toBe('');
+  });
+
+  it('matches legacy Skill rows with null normalizedName via the fallback branch and honors skillFilter', async () => {
+    const reqLegacy = { id: 'cccccccc-0000-4000-8000-000000000010', name: '  System Design ', normalizedName: null };
+    const candLegacy = { id: 'cccccccc-0000-4000-8000-000000000011', name: 'system design', normalizedName: null };
+    const reqPopulated = { id: 'cccccccc-0000-4000-8000-000000000012', name: 'python', normalizedName: 'python' };
+    const candNull = { id: 'cccccccc-0000-4000-8000-000000000013', name: ' Python ', normalizedName: null };
+    dbSkills.set(reqLegacy.id, reqLegacy);
+    dbSkills.set(candLegacy.id, candLegacy);
+    dbSkills.set(reqPopulated.id, reqPopulated);
+    dbSkills.set(candNull.id, candNull);
+
+    dbUserSkills = [
+      { userId: USER_A_ID, skillId: reqLegacy.id, kind: 'LEARNS', skill: reqLegacy },
+      { userId: USER_B_ID, skillId: candLegacy.id, kind: 'TEACHES', skill: candLegacy },
+      { userId: USER_A_ID, skillId: reqPopulated.id, kind: 'LEARNS', skill: reqPopulated },
+      { userId: USER_B_ID, skillId: candNull.id, kind: 'TEACHES', skill: candNull },
+    ];
+
+    const sysMatches = await matchingEngine.findMatches(USER_A_CLERK, { skillFilter: '  SYSTEM DESIGN ' });
+    expect(sysMatches).toHaveLength(1);
+    expect(sysMatches[0].tutor.uid).toBe(USER_B_CLERK);
+    expect(sysMatches[0].sharedSkills).toEqual(['system design']);
+
+    const pyMatches = await matchingEngine.findMatches(USER_A_CLERK, { skillFilter: 'PYTHON' });
+    expect(pyMatches).toHaveLength(1);
+    expect(pyMatches[0].tutor.uid).toBe(USER_B_CLERK);
+    expect(pyMatches[0].sharedSkills).toEqual([' Python ']);
+
+    const unmatched = await matchingEngine.findMatches(USER_A_CLERK, { skillFilter: 'rust' });
+    expect(unmatched).toEqual([]);
   });
 });
