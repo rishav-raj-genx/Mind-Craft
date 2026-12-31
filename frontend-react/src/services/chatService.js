@@ -7,8 +7,9 @@ export const chatService = {
     return response.data;
   },
 
-  sendMessage: async (matchId, text) => {
-    const response = await api.post(`/chat/${matchId}/send`, { text });
+  sendMessage: async (matchId, text, clientMessageId = undefined) => {
+    const payload = clientMessageId ? { text, clientMessageId } : { text };
+    const response = await api.post(`/chat/${matchId}/send`, payload);
     return response.data;
   },
 

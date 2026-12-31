@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { useNotifications } from '../context/NotificationContext';
 import { chatService } from '../services/chatService';
 import { sessionService } from '../services/sessionService';
-import { ArrowLeft, Send, Check, CheckCheck, Clock, CalendarPlus, Star, X, Loader2, MessageSquare, Plus, Video } from 'lucide-react';
+import { ArrowLeft, Send, Check, CheckCheck, Clock, AlertCircle, CalendarPlus, Star, X, Loader2, MessageSquare, Plus, Video } from 'lucide-react';
 import DatePicker from 'react-datepicker';
 import 'react-datepicker/dist/react-datepicker.css';
 import { readCache, writeCache } from '../utils/cache';
@@ -22,6 +22,45 @@ const getDefaultSessionStart = () =>
   new Date(Math.ceil((Date.now() + 60 * 60 * 1000) / 900000) * 900000);
 
 const getMessageTime = (timestamp) => Number(timestamp || Date.now());
+
+const mergeHistoryMessages = (prev, historyMessages) => {
+  if (!Array.isArray(historyMessages) || historyMessages.length === 0) return prev;
+  const byId = new Map();
+  const pending = [];
+
+  for (const m of prev) {
+    const id = m.id || m.messageId;
+    if (m.status === 'sending' || m.status === 'error') {
+      pending.push(m);
+    } else if (id) {
+      byId.set(id, m);
+    }
+  }
+
+  for (const m of historyMessages) {
+    const id = m.id || m.messageId;
+    if (!id) continue;
+    const existing = byId.get(id);
+    byId.set(
+      id,
+      existing
+        ? { ...existing, ...m, id: existing.id || id, messageId: existing.messageId || id }
+        : { ...m, id, messageId: id },
+    );
+  }
+
+  const merged = [...byId.values()];
+  const mergedIds = new Set(merged.map((m) => m.id || m.messageId).filter(Boolean));
+  for (const p of pending) {
+    const pId = p.id || p.messageId;
+    if (!mergedIds.has(pId)) {
+      merged.push(p);
+    }
+  }
+
+  merged.sort((a, b) => (Number(a.timestamp) || 0) - (Number(b.timestamp) || 0));
+  return merged;
+};
 
 const formatMessageTime = (timestamp) =>
   new Date(getMessageTime(timestamp)).toLocaleString([], {
@@ -375,23 +414,40 @@ const Chat = () => {
 
     const historyCacheKey = `chat-history:${matchId}`;
     const detailCacheKey = `chat-detail:${matchId}`;
+    let isActive = true;
+
+    const syncHistory = async () => {
+      try {
+        const history = await chatService.getHistory(matchId);
+        if (!isActive) return;
+        const historyMessages = Array.isArray(history) ? history : (history.data || history.messages || []);
+        if (historyMessages.length === 0) return;
+        setMessages((prev) => mergeHistoryMessages(prev, historyMessages));
+      } catch (err) {
+        console.error('Failed to sync chat history', err);
+      }
+    };
 
     const initChat = async () => {
       try {
         const cachedMessages = readCache(historyCacheKey, []);
         const cachedDetail = readCache(detailCacheKey, null);
-        if (cachedMessages.length > 0) setMessages(cachedMessages);
+        setMessages(cachedMessages);
         if (cachedDetail?.partner) setPartner(prev => prev || cachedDetail.partner);
 
         // Fetch history
         const history = await chatService.getHistory(matchId);
+        if (!isActive) return;
         const historyMessages = Array.isArray(history) ? history : (history.data || history.messages || []);
         if (historyMessages.length > 0 || cachedMessages.length === 0) {
-          setMessages(historyMessages);
+          setMessages((prev) => (
+            historyMessages.length > 0 ? mergeHistoryMessages(prev, historyMessages) : prev
+          ));
           writeCache(historyCacheKey, historyMessages);
         }
 
         const detail = await chatService.getThreadDetail(matchId).catch(() => null);
+        if (!isActive) return;
         if (detail?.data?.partner) {
           setPartner(detail.data.partner);
           writeCache(detailCacheKey, detail.data);
@@ -409,6 +465,15 @@ const Chat = () => {
 
     // Subscribe to unified WebSocket
     const unsubscribe = subscribeToChat(matchId, (data) => {
+      if (data.type === 'joined' || data.type === 'reconnected') {
+        syncHistory();
+        if (data.type === 'reconnected') {
+          loadSessions();
+          scheduleMarkRead(matchId);
+        }
+        return;
+      }
+
       if (data.type === 'read_receipt') {
         if (data.readerUid && data.readerUid === currentUser.uid) return;
         setMessages(prev => prev.map(m => {
@@ -575,6 +640,7 @@ const Chat = () => {
     });
 
     return () => {
+      isActive = false;
       clearTimeout(markReadTimeoutRef.current);
       clearTimeout(typingTimeoutRef.current);
       unsubscribe();
@@ -654,21 +720,57 @@ const Chat = () => {
     
     setMessages(prev => [...prev, optimisticMsg]);
 
-    const sent = globalSendMessage(matchId, text, localId);
-    if (!sent) {
-      // Fallback if WS fails
+    const sendViaRestFallback = async () => {
       try {
-        const res = await chatService.sendMessage(matchId, text);
+        const res = await chatService.sendMessage(matchId, text, localId);
         const saved = res?.data;
-        setMessages(prev => prev.map(m => m.localId === localId ? {
-          ...m,
-          id: saved?.messageId || m.id,
-          messageId: saved?.messageId || m.messageId,
-          status: 'sent',
-        } : m));
+        setMessages((prev) => prev.map((m) => (
+          m.localId === localId || (saved?.messageId && (m.id === saved.messageId || m.messageId === saved.messageId))
+            ? {
+                ...m,
+                id: saved?.messageId || m.id,
+                messageId: saved?.messageId || m.messageId,
+                status: m.status === 'read' ? 'read' : 'sent',
+              }
+            : m
+        )));
       } catch {
-        setMessages(prev => prev.map(m => m.localId === localId ? {...m, status: 'error'} : m));
+        setMessages((prev) => prev.map((m) => (m.localId === localId ? { ...m, status: 'error' } : m)));
       }
+    };
+
+    const sent = globalSendMessage(matchId, text, localId, (ack) => {
+      if (ack?.ok) {
+        const serverMsg = ack.message;
+        const serverMessageId = serverMsg?.messageId;
+        setMessages((prev) => prev.map((m) => (
+          m.localId === localId || (serverMessageId && (m.id === serverMessageId || m.messageId === serverMessageId))
+            ? {
+                ...m,
+                id: serverMessageId || m.id,
+                messageId: serverMessageId || m.messageId,
+                senderId: serverMsg?.senderId || m.senderId,
+                senderUid: serverMsg?.senderUid || m.senderUid,
+                timestamp: serverMsg?.createdAt ? new Date(serverMsg.createdAt).getTime() : m.timestamp,
+                status: m.status === 'read' ? 'read' : 'sent',
+              }
+            : m
+        )));
+        return;
+      }
+
+      if (ack?.timedOut) {
+        void sendViaRestFallback();
+        return;
+      }
+
+      setMessages((prev) => prev.map((m) => (
+        m.localId === localId ? { ...m, status: 'error' } : m
+      )));
+    });
+
+    if (!sent) {
+      await sendViaRestFallback();
     }
   };
 
@@ -1126,7 +1228,8 @@ const Chat = () => {
                     {msg.isEdited && <span className="mr-1 italic text-[10px]">Edited</span>}
                     {formatMessageTime(msg.timestamp)}
                     {isMine && (
-                      msg.status === 'sending' ? <Clock size={12} /> :
+                      msg.status === 'sending' ? <Clock size={12} aria-label="Sending message" /> :
+                      msg.status === 'error' ? <AlertCircle size={12} className="text-red-300" aria-label="Failed to send" /> :
                       isMessageSeen(msg) ? <CheckCheck size={14} className="text-blue-300" /> : <Check size={14} />
                     )}
                   </div>

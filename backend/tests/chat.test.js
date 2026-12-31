@@ -211,6 +211,7 @@ describe('Chat Routes & RLS Authorization', () => {
 
     expect(res.status).toBe(201);
     expect(res.body.success).toBe(true);
+    expect(res.body.data.clientMessageId).toBe('rest-client-1');
     expect(prisma.chatParticipant.findUnique).toHaveBeenCalledTimes(1);
     expect(prisma.chatThread.findUnique).toHaveBeenCalledWith({
       where: { id: threadId },
@@ -239,6 +240,7 @@ describe('Chat Routes & RLS Authorization', () => {
       'chat:message',
       expect.objectContaining({
         messageId: '33333333-3333-4333-8333-333333333333',
+        clientMessageId: 'rest-client-1',
         threadId,
         text: 'Hello over REST',
       }),
@@ -343,5 +345,41 @@ describe('Chat Routes & RLS Authorization', () => {
     expect(deleteRes.status).toBe(403);
     expect(deleteRes.body.error).toContain('session card');
     expect(prisma.chatMessage.update).not.toHaveBeenCalled();
+  });
+
+  it('POST /api/chat/:matchId/send propagates persisted clientMessageId in emitToThread even when omitted in body', async () => {
+    const threadId = '22222222-2222-4222-8222-222222222222';
+    const createdAt = new Date('2026-12-21T10:15:00.000Z');
+
+    prisma.chatParticipant.findUnique.mockResolvedValue({
+      threadId,
+      userId: callerUser.id,
+      leftAt: null,
+    });
+    prisma.chatMessage.upsert.mockResolvedValue({
+      id: '55555555-5555-4555-8555-555555555555',
+      threadId,
+      senderId: callerUser.id,
+      clientMessageId: 'server-generated-client-id',
+      text: 'No client id sent',
+      createdAt,
+    });
+    prisma.chatThread.findUnique.mockResolvedValue({ id: threadId, participants: [] });
+
+    const res = await request(app)
+      .post(`/api/chat/${threadId}/send`)
+      .set('Authorization', 'Bearer valid_token')
+      .send({ text: 'No client id sent' });
+
+    expect(res.status).toBe(201);
+    expect(res.body.data.clientMessageId).toBe('server-generated-client-id');
+    expect(mockEmitToThread).toHaveBeenCalledWith(
+      threadId,
+      'chat:message',
+      expect.objectContaining({
+        messageId: '55555555-5555-4555-8555-555555555555',
+        clientMessageId: 'server-generated-client-id',
+      }),
+    );
   });
 });

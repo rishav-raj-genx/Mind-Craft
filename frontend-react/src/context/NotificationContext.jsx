@@ -20,8 +20,32 @@ const CATEGORIES = {
   FORUM: 'forum',
 };
 
+const CHAT_ACK_TIMEOUT_MS = 5000;
+
 const sortThreadsByTimestamp = (threads) =>
   [...threads].sort((a, b) => (b.lastMessageTime || 0) - (a.lastMessageTime || 0));
+
+const joinThreadWithAck = (socket, matchId, isCurrent, onJoined, retriesLeft = 1) => {
+  if (!socket?.connected || !isCurrent()) return;
+
+  const handleJoinAck = (err, ack) => {
+    if (!isCurrent()) return;
+    if (err) {
+      if (retriesLeft > 0 && socket.connected) {
+        joinThreadWithAck(socket, matchId, isCurrent, onJoined, retriesLeft - 1);
+      }
+      return;
+    }
+    if (ack?.ok === false) return;
+    onJoined();
+  };
+
+  if (typeof socket.timeout === 'function') {
+    socket.timeout(CHAT_ACK_TIMEOUT_MS).emit('thread:join', { threadId: matchId }, handleJoinAck);
+  } else {
+    socket.emit('thread:join', { threadId: matchId }, (ack) => handleJoinAck(null, ack));
+  }
+};
 
 export const NotificationProvider = ({ children }) => {
   const { currentUser, getToken, isRegistered, needsOnboarding } = useAuth();
@@ -55,6 +79,7 @@ export const NotificationProvider = ({ children }) => {
   const chatListeners = useRef(new Map());
   const pathRef = useRef(location.pathname);
   const getTokenRef = useRef(getToken);
+  const fetchInitialDataRef = useRef(null);
 
   useEffect(() => {
     getTokenRef.current = getToken;
@@ -133,6 +158,10 @@ export const NotificationProvider = ({ children }) => {
       console.warn('Error fetching initial notification data', err);
     }
   }, [currentUser, pushNotification, shouldConnect]);
+
+  useEffect(() => {
+    fetchInitialDataRef.current = fetchInitialData;
+  }, [fetchInitialData]);
 
   useEffect(() => {
     if (!shouldConnect) {
@@ -222,15 +251,27 @@ export const NotificationProvider = ({ children }) => {
 
     socketRef.current = socket;
 
+    let hasConnectedOnce = false;
+
     socket.on('connect', () => {
       if (!isMounted) return;
+      const isReconnect = hasConnectedOnce;
+      hasConnectedOnce = true;
       authRetryCount = 0;
       if (authRetryTimer) {
         clearTimeout(authRetryTimer);
         authRetryTimer = null;
       }
-      chatListeners.current.forEach((_callback, matchId) => {
-        socket.emit('thread:join', { threadId: matchId });
+      if (isReconnect) {
+        fetchInitialDataRef.current?.();
+      }
+      chatListeners.current.forEach((callback, matchId) => {
+        joinThreadWithAck(
+          socket,
+          matchId,
+          () => isMounted && chatListeners.current.get(matchId) === callback,
+          () => callback({ type: isReconnect ? 'reconnected' : 'joined', matchId }),
+        );
       });
     });
 
@@ -610,7 +651,12 @@ export const NotificationProvider = ({ children }) => {
   const subscribeToChat = useCallback((matchId, callback) => {
     chatListeners.current.set(matchId, callback);
     if (socketRef.current?.connected) {
-      socketRef.current.emit('thread:join', { threadId: matchId });
+      joinThreadWithAck(
+        socketRef.current,
+        matchId,
+        () => chatListeners.current.get(matchId) === callback,
+        () => callback({ type: 'joined', matchId }),
+      );
     }
     return () => {
       chatListeners.current.delete(matchId);
@@ -620,32 +666,61 @@ export const NotificationProvider = ({ children }) => {
     };
   }, []);
 
-  const sendMessage = useCallback((matchId, text, localId) => {
-    if (socketRef.current?.connected) {
-      socketRef.current.emit('chat:message', {
-        threadId: matchId,
-        text,
-        clientMessageId: localId,
-      });
+  const sendMessage = useCallback((matchId, text, localId, onAck) => {
+    const socket = socketRef.current;
+    if (!socket?.connected) {
+      return false;
+    }
+
+    const payload = {
+      threadId: matchId,
+      text,
+      clientMessageId: localId,
+    };
+
+    const handleAck = (err, ack) => {
+      if (err) {
+        if (typeof onAck === 'function') {
+          onAck({ ok: false, timedOut: true, error: err?.message || 'Message delivery timed out' });
+        }
+        return;
+      }
+      if (!ack || ack.ok === false) {
+        if (typeof onAck === 'function') {
+          onAck({ ok: false, timedOut: false, error: ack?.error || 'Failed to send message' });
+        }
+        return;
+      }
 
       setThreads((prev) => {
         const existingIdx = prev.findIndex((t) => t.matchId === matchId);
+        if (existingIdx === -1) return prev;
         const updated = [...prev];
-        if (existingIdx !== -1) {
-          const thread = updated.splice(existingIdx, 1)[0];
-          updated.unshift({
-            ...thread,
-            lastMessage: text,
-            lastMessageTime: Date.now(),
-            lastMessageSender: currentUser?.uid,
-            unread: false,
-          });
-        }
+        const thread = updated.splice(existingIdx, 1)[0];
+        const msgTime = ack.message?.createdAt
+          ? new Date(ack.message.createdAt).getTime()
+          : Date.now();
+        updated.unshift({
+          ...thread,
+          lastMessage: text,
+          lastMessageTime: msgTime,
+          lastMessageSender: currentUser?.uid,
+          unread: false,
+        });
         return updated;
       });
-      return true;
+
+      if (typeof onAck === 'function') {
+        onAck({ ok: true, message: ack.message || null });
+      }
+    };
+
+    if (typeof socket.timeout === 'function') {
+      socket.timeout(CHAT_ACK_TIMEOUT_MS).emit('chat:message', payload, handleAck);
+    } else {
+      socket.emit('chat:message', payload, (ack) => handleAck(null, ack));
     }
-    return false;
+    return true;
   }, [currentUser]);
 
   const sendTyping = useCallback((matchId, isTyping = true) => {

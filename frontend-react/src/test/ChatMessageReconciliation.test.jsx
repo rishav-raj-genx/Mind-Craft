@@ -16,6 +16,7 @@ const mockSocketInstance = {
     mockSocketHandlers[event] = handler;
   }),
   emit: vi.fn(),
+  timeout: vi.fn(() => mockSocketInstance),
   connect: vi.fn(),
   disconnect: vi.fn(),
 };
@@ -304,5 +305,213 @@ describe('ChatMessageReconciliation & Real-Time Socket Context', () => {
 
     expect(chatService.markRead).toHaveBeenCalledTimes(1);
     expect(chatService.markRead).toHaveBeenCalledWith('thread-1');
+  });
+
+  it('transitions optimistic message from sending to error on rejected chat:message ack without updating threads', async () => {
+    let latestThreads = [];
+    const ThreadsProbe = () => {
+      const { threads } = useNotifications();
+      latestThreads = threads;
+      return null;
+    };
+
+    chatService.getThreads.mockResolvedValue({
+      data: [{
+        matchId: 'thread-1',
+        lastMessage: 'Previous message',
+        lastMessageTime: 1000,
+        lastMessageSender: PARTNER.uid,
+        unread: false,
+      }],
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/chat/thread-1']}>
+        <NotificationProvider>
+          <ThreadsProbe />
+          <Routes>
+            <Route path="/chat/:matchId" element={<Chat />} />
+          </Routes>
+        </NotificationProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(mockSocketHandlers['chat:message']).toBeDefined();
+      expect(latestThreads).toHaveLength(1);
+    });
+
+    const input = screen.getByPlaceholderText('Type a message...');
+    fireEvent.change(input, { target: { value: 'Rate limited message' } });
+    fireEvent.submit(input.closest('form'));
+
+    expect(await screen.findByLabelText('Sending message')).toBeInTheDocument();
+    expect(mockSocketInstance.timeout).toHaveBeenCalledWith(5000);
+
+    const sentCall = mockSocketInstance.emit.mock.calls.find(([event]) => event === 'chat:message');
+    expect(sentCall).toBeDefined();
+    const ackFn = sentCall[2];
+    expect(typeof ackFn).toBe('function');
+
+    act(() => {
+      ackFn(null, { ok: false, error: 'Rate limit exceeded. Please slow down.' });
+    });
+
+    expect(await screen.findByLabelText('Failed to send')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Sending message')).not.toBeInTheDocument();
+    expect(latestThreads[0].lastMessage).toBe('Previous message');
+  });
+
+  it('falls back to REST with clientMessageId on chat:message ack timeout and reconciles without duplicating', async () => {
+    let resolveRest;
+    chatService.sendMessage.mockReturnValue(new Promise((resolve) => { resolveRest = resolve; }));
+
+    renderChatWithNotifications();
+
+    await waitFor(() => {
+      expect(mockSocketHandlers['chat:message']).toBeDefined();
+    });
+
+    const input = screen.getByPlaceholderText('Type a message...');
+    fireEvent.change(input, { target: { value: 'Timed out socket message' } });
+    fireEvent.submit(input.closest('form'));
+
+    const sentCall = mockSocketInstance.emit.mock.calls.find(([event]) => event === 'chat:message');
+    const localId = sentCall[1].clientMessageId;
+    const ackFn = sentCall[2];
+
+    act(() => {
+      ackFn(new Error('operation has timed out'));
+    });
+
+    await waitFor(() => {
+      expect(chatService.sendMessage).toHaveBeenCalledWith('thread-1', 'Timed out socket message', localId);
+    });
+
+    // Server broadcast arrives with the same clientMessageId before REST response resolves.
+    act(() => {
+      mockSocketHandlers['chat:message']({
+        messageId: 'rest-msg-1',
+        clientMessageId: localId,
+        threadId: 'thread-1',
+        senderId: 'prisma-uuid-sender',
+        senderUid: CURRENT_USER.uid,
+        senderName: CURRENT_USER.name,
+        text: 'Timed out socket message',
+        createdAt: new Date().toISOString(),
+      });
+    });
+
+    await act(async () => {
+      resolveRest({ data: { messageId: 'rest-msg-1', clientMessageId: localId } });
+    });
+
+    expect(screen.getAllByText('Timed out socket message')).toHaveLength(1);
+    expect(screen.queryByLabelText('Sending message')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Failed to send')).not.toBeInTheDocument();
+  });
+
+  it('passes clientMessageId during disconnected REST fallback and reconciles without duplicating on broadcast', async () => {
+    mockSocketInstance.connected = false;
+    chatService.sendMessage.mockResolvedValue({
+      data: { messageId: 'offline-rest-1' },
+    });
+
+    renderChatWithNotifications();
+
+    await waitFor(() => {
+      expect(mockSocketHandlers['chat:message']).toBeDefined();
+    });
+
+    const input = screen.getByPlaceholderText('Type a message...');
+    fireEvent.change(input, { target: { value: 'Offline REST message' } });
+    fireEvent.submit(input.closest('form'));
+
+    await waitFor(() => {
+      expect(chatService.sendMessage).toHaveBeenCalledTimes(1);
+    });
+
+    const [matchIdArg, textArg, clientMessageIdArg] = chatService.sendMessage.mock.calls[0];
+    expect(matchIdArg).toBe('thread-1');
+    expect(textArg).toBe('Offline REST message');
+    expect(clientMessageIdArg).toBeTruthy();
+
+    act(() => {
+      mockSocketHandlers['chat:message']({
+        messageId: 'offline-rest-1',
+        clientMessageId: clientMessageIdArg,
+        threadId: 'thread-1',
+        senderId: 'prisma-uuid-sender',
+        senderUid: CURRENT_USER.uid,
+        senderName: CURRENT_USER.name,
+        text: 'Offline REST message',
+        createdAt: new Date().toISOString(),
+      });
+    });
+
+    expect(screen.getAllByText('Offline REST message')).toHaveLength(1);
+  });
+
+  it('re-joins thread with retry and syncs missed messages and threads after socket reconnect', async () => {
+    const initialMsg = {
+      messageId: 'msg-1',
+      senderId: 'prisma-uuid-partner',
+      senderUid: PARTNER.uid,
+      text: 'Before disconnect',
+      timestamp: 1000,
+    };
+    const missedMsg = {
+      messageId: 'msg-2',
+      senderId: 'prisma-uuid-partner',
+      senderUid: PARTNER.uid,
+      text: 'Sent while offline',
+      timestamp: 2000,
+    };
+    chatService.getHistory
+      .mockResolvedValueOnce({ data: [initialMsg] })
+      .mockResolvedValue({ data: [initialMsg, missedMsg] });
+
+    renderChatWithNotifications();
+
+    expect(await screen.findByText('Before disconnect')).toBeInTheDocument();
+    expect(mockSocketHandlers.connect).toBeDefined();
+
+    // First connect establishes baseline connection.
+    act(() => {
+      mockSocketHandlers.connect();
+    });
+    const firstJoin = mockSocketInstance.emit.mock.calls.filter(([event]) => event === 'thread:join').at(-1);
+    expect(firstJoin).toBeDefined();
+    act(() => {
+      firstJoin[2](null, { ok: true, threadId: 'thread-1' });
+    });
+
+    chatService.getThreads.mockClear();
+    chatService.getHistory.mockClear();
+    mockSocketInstance.emit.mockClear();
+
+    // Simulate reconnect; first join ack times out, retry succeeds.
+    act(() => {
+      mockSocketHandlers.connect();
+    });
+
+    expect(chatService.getThreads).toHaveBeenCalledTimes(1);
+    const reconnectJoinCalls = () => mockSocketInstance.emit.mock.calls.filter(([event]) => event === 'thread:join');
+    expect(reconnectJoinCalls()).toHaveLength(1);
+
+    // Timeout triggers retry before history catch-up runs.
+    act(() => {
+      reconnectJoinCalls()[0][2](new Error('join timed out'));
+    });
+    expect(reconnectJoinCalls()).toHaveLength(2);
+    expect(chatService.getHistory).not.toHaveBeenCalled();
+
+    // Retry ack succeeds -> history catch-up runs and renders missed message.
+    act(() => {
+      reconnectJoinCalls()[1][2](null, { ok: true, threadId: 'thread-1' });
+    });
+
+    expect(await screen.findByText('Sent while offline')).toBeInTheDocument();
+    expect(screen.getAllByText('Before disconnect')).toHaveLength(1);
   });
 });

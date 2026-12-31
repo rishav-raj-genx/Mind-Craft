@@ -110,11 +110,13 @@ router.post('/:matchId/send', requireAuth, [
     }, { skipParticipantCheck: true });
 
     const timestamp = new Date(message.createdAt).getTime();
+    const resolvedClientMessageId = message.clientMessageId || clientMessageId;
 
     // Broadcast message to thread
     try {
       emitToThread(matchId, 'chat:message', {
         messageId: message.id,
+        clientMessageId: resolvedClientMessageId,
         threadId: matchId,
         senderId: user.id,
         senderUid: user.clerkUserId,
@@ -170,6 +172,7 @@ router.post('/:matchId/send', requireAuth, [
       success: true,
       data: {
         messageId: message.id,
+        clientMessageId: resolvedClientMessageId,
         senderId: user.id,
         senderUid: user.clerkUserId,
         text,
