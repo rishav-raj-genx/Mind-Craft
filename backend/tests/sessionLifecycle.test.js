@@ -188,7 +188,7 @@ const mockPrisma = {
         return true;
       });
       const totalDuration = matching.reduce((acc, s) => acc + (s.duration || 60), 0);
-      return { _sum: { duration: totalDuration } };
+      return { _count: { id: matching.length }, _sum: { duration: totalDuration } };
     }),
   },
   $transaction: jest.fn(async (ops) => {

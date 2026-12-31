@@ -9,6 +9,8 @@ const { prisma } = require('../config/prisma');
 const { resolveUser } = require('../utils/userResolver');
 const { getIstDateKey, getIstDayOfWeek, toIstActivityDate } = require('../utils/istDate');
 const { FREEZE_ACTIVITY_TYPE, isFreezeOnlyActivityTypes } = require('./prismaStreakService');
+const { invalidateProfileCache } = require('./profileCache');
+const { invalidateAuthUserCache } = require('./authUserCache');
 
 const BADGE_MILESTONES = [
   { days: 3, name: 'Spark Starter', emoji: '🌱', icon: 'Sprout', level: 1, freezeReward: 1 },
@@ -40,6 +42,10 @@ async function recordCheckIn(uid, now = new Date(), options = {}) {
     update: { activityTypes: { set: activityTypes } },
     create: { userId: user.id, activityDate, activityTypes },
   });
+
+  if (!existing && typeof invalidateProfileCache === 'function') {
+    await invalidateProfileCache(user.id);
+  }
 
   return { alreadyCheckedIn: Boolean(existing), dateKey: dateStr };
 }
@@ -129,15 +135,28 @@ async function calculateStreak(uid, options = {}) {
   const grid = buildConsistencyGrid(activeDateSet, now);
   const badges = computeBadges(currentStreak, effectiveLongest, totalActiveDays);
 
-  // Sync latest streak to User record
-  await prisma.user.update({
-    where: { id: user.id },
-    data: {
-      currentStreak,
-      longestStreak: effectiveLongest,
-      totalActiveDays,
-    },
-  }).catch(() => { });
+  // Sync latest streak to User record only when counters changed
+  const hasStreakChanged =
+    user.currentStreak !== currentStreak ||
+    user.longestStreak !== effectiveLongest ||
+    user.totalActiveDays !== totalActiveDays;
+
+  if (hasStreakChanged) {
+    await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        currentStreak,
+        longestStreak: effectiveLongest,
+        totalActiveDays,
+      },
+    }).catch(() => { });
+    if (typeof invalidateProfileCache === 'function') {
+      await invalidateProfileCache(user.id);
+    }
+    if (typeof invalidateAuthUserCache === 'function') {
+      await invalidateAuthUserCache(user.clerkUserId);
+    }
+  }
 
   return {
     currentStreak,

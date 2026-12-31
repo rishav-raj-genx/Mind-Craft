@@ -5,10 +5,15 @@ const router = express.Router();
 const { requireAuth, requireClerkAuth } = require('../middleware/auth');
 const { prisma } = require('../config/prisma');
 const { resolveUser, isUuid } = require('../utils/userResolver');
-const { getBalance, getTransactionHistory } = require('../services/tokenEconomy');
+const { getTransactionHistory } = require('../services/tokenEconomy');
 const { getUserSkillGraph } = require('../services/matchingEngine');
 const { invalidateMatchingFeeds } = require('../services/matchingCache');
 const { invalidateAuthUserCache } = require('../services/authUserCache');
+const {
+  getCachedProfile,
+  setCachedProfile,
+  invalidateProfileCache,
+} = require('../services/profileCache');
 const { permanentlyDeleteUser } = require('../services/accountDeletion');
 const { clerkClient } = require('../config/clerk');
 const { calculateStreak, recordCheckIn } = require('../services/streakCalculator');
@@ -57,6 +62,12 @@ async function safeInvalidateMatchingFeeds(userId) {
 
 async function safeInvalidateAuthUser(clerkUserId) {
   await invalidateAuthUserCache(clerkUserId);
+}
+
+async function safeInvalidateProfileCache(...userIds) {
+  if (typeof invalidateProfileCache === 'function') {
+    await invalidateProfileCache(...userIds);
+  }
 }
 
 function isRetryablePrismaRace(error) {
@@ -533,6 +544,7 @@ router.post('/register', requireClerkAuth, async (req, res, next) => {
       await safeInvalidateMatchingFeeds(user.id);
     }
     await safeInvalidateAuthUser(clerkUserId);
+    await safeInvalidateProfileCache(user.id);
 
     const regUid = user.clerkUserId || clerkUserId;
     try {
@@ -640,6 +652,7 @@ router.post('/sync', requireClerkAuth, async (req, res, next) => {
       await safeInvalidateMatchingFeeds(syncedUser.id);
     }
     await safeInvalidateAuthUser(clerkUserId);
+    await safeInvalidateProfileCache(syncedUser.id);
 
     const fullUser = await resolveUser(syncedUser.id, {
       include: PROFILE_INCLUDE,
@@ -711,6 +724,7 @@ async function handleProfileUpdate(targetUser, payload) {
     await safeInvalidateMatchingFeeds(targetUser.id);
   }
   await safeInvalidateAuthUser(targetUser.clerkUserId);
+  await safeInvalidateProfileCache(targetUser.id);
 
   const updated = await resolveUser(targetUser.id, {
     include: PROFILE_INCLUDE,
@@ -887,7 +901,15 @@ router.get('/:uid/profile', requireAuth, async (req, res, next) => {
       (user.id && user.id === req.user?.id),
     );
 
+    if (user.id) {
+      const cachedProfile = await getCachedProfile(user.id, isOwner);
+      if (cachedProfile) {
+        return res.json({ success: true, data: cachedProfile });
+      }
+    }
+
     const uid = user.clerkUserId;
+    const tokenBalance = Number(user.mindTokens) || 0;
     const directTeaches = (user.skills || []).filter((s) => s.kind === 'TEACHES').map((s) => s.skill?.name || s.name || s);
     const directLearns = (user.skills || []).filter((s) => s.kind === 'LEARNS').map((s) => s.skill?.name || s.name || s);
 
@@ -896,10 +918,9 @@ router.get('/:uid/profile', requireAuth, async (req, res, next) => {
       status: 'COMPLETED',
     };
 
-    const [tokenBalance, transactions, streak, skillGraph, completedSessionsCount, aggregateHours, ratedSessions] = await Promise.all([
-      getBalance(uid).catch(() => 0),
-      isOwner ? getTransactionHistory(uid, 10).catch(() => []) : Promise.resolve([]),
-      calculateStreak(uid).catch(() => ({
+    const [transactions, streak, skillGraph, completedAggregate, ratedSessions] = await Promise.all([
+      isOwner ? getTransactionHistory(uid, 10, null, { user }).catch(() => []) : Promise.resolve([]),
+      calculateStreak(uid, { user }).catch(() => ({
         currentStreak: user.currentStreak || 0,
         longestStreak: user.longestStreak || 0,
         activeDates: [],
@@ -909,14 +930,12 @@ router.get('/:uid/profile', requireAuth, async (req, res, next) => {
       (directTeaches.length > 0 || directLearns.length > 0)
         ? Promise.resolve({ teaches: directTeaches, learns: directLearns })
         : getUserSkillGraph(uid).catch(() => ({ teaches: directTeaches, learns: directLearns })),
-      (user.id && typeof prisma.tutoringSession.count === 'function')
-        ? prisma.tutoringSession.count({ where: completedWhere }).catch(() => 0)
-        : Promise.resolve(0),
       (user.id && typeof prisma.tutoringSession.aggregate === 'function')
         ? prisma.tutoringSession.aggregate({
             where: completedWhere,
+            _count: { id: true },
             _sum: { duration: true },
-          })
+          }).catch(() => null)
         : Promise.resolve(null),
       user.id ? prisma.tutoringSession.findMany({
         where: {
@@ -939,7 +958,8 @@ router.get('/:uid/profile', requireAuth, async (req, res, next) => {
       }).catch(() => []) : Promise.resolve([]),
     ]);
 
-    const summedMinutes = aggregateHours?._sum?.duration;
+    const completedSessionsCount = completedAggregate?._count?.id ?? 0;
+    const summedMinutes = completedAggregate?._sum?.duration;
     const totalStudyHours = summedMinutes !== undefined && summedMinutes !== null
       ? +((summedMinutes || 0) / 60).toFixed(1)
       : +((completedSessionsCount * 60) / 60).toFixed(1);
@@ -971,22 +991,28 @@ router.get('/:uid/profile', requireAuth, async (req, res, next) => {
       })
       .filter(Boolean);
 
+    const profileData = {
+      user: normalizeUser(user, { includePrivate: isOwner }),
+      profileComplete: Boolean(user.profileComplete),
+      tokenBalance,
+      recentTransactions: isOwner ? transactions : [],
+      streak,
+      skillGraph,
+      reviews,
+      stats: {
+        completedSessionsCount,
+        totalStudyHours,
+        averageRating,
+      },
+    };
+
+    if (user.id) {
+      await setCachedProfile(user.id, isOwner, profileData);
+    }
+
     res.json({
       success: true,
-      data: {
-        user: normalizeUser(user, { includePrivate: isOwner }),
-        profileComplete: Boolean(user.profileComplete),
-        tokenBalance,
-        recentTransactions: isOwner ? transactions : [],
-        streak,
-        skillGraph,
-        reviews,
-        stats: {
-          completedSessionsCount,
-          totalStudyHours,
-          averageRating,
-        },
-      },
+      data: profileData,
     });
   } catch (err) {
     next(err);

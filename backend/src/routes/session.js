@@ -14,6 +14,8 @@ const { resolveUser } = require('../utils/userResolver');
 const { getPagination } = require('../utils/pagination');
 const { broadcastToGlobal } = require('../services/chatService');
 const { emitSessionCardToThread } = require('../services/sessionCardService');
+const { invalidateProfileCache } = require('../services/profileCache');
+const { invalidateAuthUserCache } = require('../services/authUserCache');
 
 const DEFAULT_SESSION_DURATION_MS = 60 * 60 * 1000;
 // The longest duration that booking and rescheduling accept.
@@ -649,6 +651,9 @@ const handleCompleteSession = async (req, res, next) => {
           evaluateAndPersistBadges(session.learner?.clerkUserId || session.learnerId).catch(() => {}),
         ]);
       } catch (_e) { }
+      if (typeof invalidateProfileCache === 'function') {
+        await invalidateProfileCache(session.teacherId, session.learnerId);
+      }
     }
 
     res.json({ success: true, ...result });
@@ -764,6 +769,12 @@ const handleRateSession = async (req, res, next) => {
     try {
       await evaluateAndPersistBadges(targetUser?.clerkUserId || targetUserId);
     } catch (_e) { }
+    if (typeof invalidateProfileCache === 'function') {
+      await invalidateProfileCache(targetUserId);
+    }
+    if (typeof invalidateAuthUserCache === 'function') {
+      await invalidateAuthUserCache(targetUser?.clerkUserId);
+    }
 
     res.json({
       success: true,

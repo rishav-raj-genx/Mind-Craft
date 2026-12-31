@@ -8,6 +8,8 @@ const { prisma } = require('../config/prisma');
 const { v4: uuidv4 } = require('uuid');
 const { resolveUser } = require('../utils/userResolver');
 const { getIstDateKey, toIstActivityDate } = require('../utils/istDate');
+const { invalidateProfileCache } = require('./profileCache');
+const { invalidateAuthUserCache } = require('./authUserCache');
 const {
   TOKENS_FORUM_ANSWER,
   TOKENS_SESSION_COMPLETE,
@@ -96,6 +98,13 @@ async function awardTokens(uid, amount, reason, meta = {}) {
         alreadyAwarded: false,
       };
     });
+
+    if (typeof invalidateProfileCache === 'function') {
+      await invalidateProfileCache(user.id);
+    }
+    if (typeof invalidateAuthUserCache === 'function') {
+      await invalidateAuthUserCache(user.clerkUserId);
+    }
 
     return result;
   } catch (err) {
@@ -203,6 +212,13 @@ async function deductTokens(uid, amount, reason, meta = {}) {
         alreadyProcessed: false,
       };
     });
+
+    if (typeof invalidateProfileCache === 'function') {
+      await invalidateProfileCache(user.id);
+    }
+    if (typeof invalidateAuthUserCache === 'function') {
+      await invalidateAuthUserCache(user.clerkUserId);
+    }
 
     return result;
   } catch (err) {

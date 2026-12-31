@@ -2,10 +2,12 @@ const { prisma } = require('../config/prisma');
 const { clerkClient } = require('../config/clerk');
 const { invalidateMatchingFeeds } = require('./matchingCache');
 const { invalidateAuthUserCache } = require('./authUserCache');
+const { invalidateProfileCache } = require('./profileCache');
 
 async function safeInvalidate(userId, ...clerkUserIds) {
   await Promise.all([
     typeof invalidateMatchingFeeds === 'function' ? invalidateMatchingFeeds(userId) : undefined,
+    typeof invalidateProfileCache === 'function' ? invalidateProfileCache(userId) : undefined,
     invalidateAuthUserCache(...clerkUserIds),
   ]);
 }

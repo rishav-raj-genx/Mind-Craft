@@ -178,4 +178,55 @@ describe('streakService freeze shield persistence and badge progress consistency
     expect(maxed.daysToNext).toBe(0);
     expect(maxed.progress).toBe(100);
   });
+
+  it('skips prisma.user.update when calculated streak counters match the loaded user', async () => {
+    seedActiveDay('2026-11-25');
+    seedActiveDay('2026-11-26');
+    const unchangedUser = {
+      id: USER_ID,
+      clerkUserId: CLERK_ID,
+      currentStreak: 2,
+      longestStreak: 2,
+      totalActiveDays: 2,
+    };
+
+    const res = await streakService.calculateStreak(CLERK_ID, {
+      user: unchangedUser,
+      now: new Date('2026-11-26T12:00:00Z'),
+    });
+
+    expect(res.currentStreak).toBe(2);
+    expect(res.longestStreak).toBe(2);
+    expect(res.totalActiveDays).toBe(2);
+    expect(mockPrisma.user.findFirst).not.toHaveBeenCalled();
+    expect(mockPrisma.user.findUnique).not.toHaveBeenCalled();
+    expect(mockPrisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it('runs prisma.user.update when any calculated streak counter differs from loaded user', async () => {
+    seedActiveDay('2026-11-25');
+    seedActiveDay('2026-11-26');
+    const staleUser = {
+      id: USER_ID,
+      clerkUserId: CLERK_ID,
+      currentStreak: 1,
+      longestStreak: 1,
+      totalActiveDays: 1,
+    };
+
+    await streakService.calculateStreak(CLERK_ID, {
+      user: staleUser,
+      now: new Date('2026-11-26T12:00:00Z'),
+    });
+
+    expect(mockPrisma.user.findFirst).not.toHaveBeenCalled();
+    expect(mockPrisma.user.update).toHaveBeenCalledWith({
+      where: { id: USER_ID },
+      data: {
+        currentStreak: 2,
+        longestStreak: 2,
+        totalActiveDays: 2,
+      },
+    });
+  });
 });
