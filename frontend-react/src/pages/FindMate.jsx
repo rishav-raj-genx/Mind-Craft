@@ -81,6 +81,19 @@ const MatchGraph = ({ mate, currentUserName = 'You', onClose }) => {
     }
   }, []);
 
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [onClose]);
+
   const sharedSkills = mate.sharedSkills?.length
     ? mate.sharedSkills.slice(0, 3)
     : mate.teaches?.slice(0, 3) || ['Peer'];
@@ -102,15 +115,23 @@ const MatchGraph = ({ mate, currentUserName = 'You', onClose }) => {
   const graphData = { nodes, links };
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+      onClick={onClose}
+    >
       <motion.div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="match-graph-title"
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
         exit={{ opacity: 0, scale: 0.95 }}
+        onClick={(e) => e.stopPropagation()}
         className="bg-white dark:bg-surface-container rounded-3xl p-6 w-full max-w-2xl shadow-2xl border border-gray-200 dark:border-surface-raised relative"
       >
-        <button 
-          onClick={onClose} 
+        <button
+          onClick={onClose}
+          aria-label="Close compatibility graph"
           className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 dark:hover:text-on-surface z-10 transition-colors"
         >
           <X size={24} />
@@ -118,7 +139,7 @@ const MatchGraph = ({ mate, currentUserName = 'You', onClose }) => {
 
         <div className="mb-4 flex items-center gap-2">
           <GitBranch size={18} className="text-green-600 dark:text-success-lime" />
-          <h3 className="font-headline-md text-gray-900 dark:text-on-surface">Why matched?</h3>
+          <h3 id="match-graph-title" className="font-headline-md text-gray-900 dark:text-on-surface">Why matched?</h3>
         </div>
 
         <div 
@@ -341,8 +362,9 @@ const FilterPanel = ({ filters, onChange, onClear, onApply, allDepartments, allC
 
         {/* College */}
         <div>
-          <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">College</label>
+          <label htmlFor="filter-college" className="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">College</label>
           <select
+            id="filter-college"
             value={filters.college}
             onChange={e => onChange({ ...filters, college: e.target.value })}
             className="w-full bg-gray-50 dark:bg-surface-raised border border-gray-200 dark:border-outline-variant rounded-xl px-3 py-2.5 text-sm text-gray-900 dark:text-on-surface focus:outline-none focus:border-[#7C3AED] transition-colors"
@@ -356,8 +378,9 @@ const FilterPanel = ({ filters, onChange, onClear, onApply, allDepartments, allC
 
         {/* Department */}
         <div>
-          <label className="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">Department</label>
+          <label htmlFor="filter-department" className="block text-xs font-semibold text-gray-500 dark:text-gray-400 uppercase tracking-wider mb-1.5">Department</label>
           <select
+            id="filter-department"
             value={filters.department}
             onChange={e => onChange({ ...filters, department: e.target.value })}
             className="w-full bg-gray-50 dark:bg-surface-raised border border-gray-200 dark:border-outline-variant rounded-xl px-3 py-2.5 text-sm text-gray-900 dark:text-on-surface focus:outline-none focus:border-[#7C3AED] transition-colors"
@@ -377,6 +400,7 @@ const FilterPanel = ({ filters, onChange, onClear, onApply, allDepartments, allC
               <button
                 key={y}
                 type="button"
+                aria-pressed={filters.year === y}
                 onClick={() => onChange({ ...filters, year: y })}
                 className={`flex-1 py-2 rounded-xl text-sm font-medium border transition-all ${
                   filters.year === y
@@ -400,6 +424,7 @@ const FilterPanel = ({ filters, onChange, onClear, onApply, allDepartments, allC
               <button
                 key={r}
                 type="button"
+                aria-pressed={filters.minRating === r}
                 onClick={() => onChange({ ...filters, minRating: r })}
                 className={`flex-1 py-2 rounded-xl text-sm font-medium border transition-all flex items-center justify-center gap-1 ${
                   filters.minRating === r
@@ -421,6 +446,7 @@ const FilterPanel = ({ filters, onChange, onClear, onApply, allDepartments, allC
               <button
                 key={opt.value}
                 type="button"
+                aria-pressed={filters.sortBy === opt.value}
                 onClick={() => onChange({ ...filters, sortBy: opt.value })}
                 className={`flex-1 py-2 rounded-xl text-xs font-medium border transition-all ${
                   filters.sortBy === opt.value
@@ -992,9 +1018,29 @@ const FindMate = () => {
         </h3>
 
         {isResultsLoading ? (
-          <div className="flex flex-col items-center justify-center py-10 text-gray-500 dark:text-on-surface-variant">
-            <Loader2 size={32} className="animate-spin mb-3 text-success-lime" />
-            <span>Finding the perfect matches...</span>
+          <div className="grid gap-4 lg:grid-cols-2" role="status" aria-live="polite" aria-busy="true">
+            <span className="sr-only">Finding the perfect matches...</span>
+            {[0, 1, 2, 3].map(i => (
+              <div
+                key={i}
+                aria-hidden="true"
+                className="animate-pulse bg-white dark:bg-surface-container rounded-xl p-5 flex flex-col gap-3 border border-gray-200 dark:border-surface-raised shadow-sm"
+              >
+                <div className="flex items-start gap-4">
+                  <div className="w-16 h-16 rounded-full bg-gray-200 dark:bg-surface-raised flex-shrink-0" />
+                  <div className="min-w-0 flex-1 flex flex-col gap-2 pt-1">
+                    <div className="h-4 w-3/5 rounded bg-gray-200 dark:bg-surface-raised" />
+                    <div className="h-3 w-4/5 rounded bg-gray-200 dark:bg-surface-raised" />
+                    <div className="h-3 w-2/5 rounded bg-gray-200 dark:bg-surface-raised" />
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <div className="h-6 w-16 rounded bg-gray-200 dark:bg-surface-raised" />
+                  <div className="h-6 w-20 rounded bg-gray-200 dark:bg-surface-raised" />
+                </div>
+                <div className="h-9 w-full rounded-full bg-gray-200 dark:bg-surface-raised" />
+              </div>
+            ))}
           </div>
         ) : matches.length === 0 ? (
           <div className="text-center py-10 text-gray-500 bg-white dark:bg-surface-container rounded-xl border border-gray-200 dark:border-surface-raised">

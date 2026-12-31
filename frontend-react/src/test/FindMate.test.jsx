@@ -263,4 +263,27 @@ describe('FindMate Component', () => {
     expect(screen.getAllByText('Siddharth Rao')).toHaveLength(1);
     expect(screen.queryByRole('button', { name: /load more/i })).not.toBeInTheDocument();
   });
+
+  it('closes the Why matched modal on Escape and locks body scroll while open', async () => {
+    renderComponent();
+
+    fireEvent.click(screen.getAllByRole('button', { name: /why matched\?/i })[0]);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(document.body.style.overflow).toBe('hidden');
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(document.body.style.overflow).toBe('');
+  });
+
+  it('exposes aria-pressed on filter toggles and labels the college select', () => {
+    renderComponent();
+
+    fireEvent.click(screen.getByRole('button', { name: /show filters/i }));
+
+    expect(screen.getByLabelText('College')).toBeInTheDocument();
+    expect(screen.getByLabelText('Department')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'All', pressed: true })).toBeInTheDocument();
+  });
 });
