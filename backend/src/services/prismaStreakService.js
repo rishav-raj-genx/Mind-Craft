@@ -1,6 +1,14 @@
 const { prisma } = require('../config/prisma');
 const { getIstDateKey, toIstActivityDate } = require('../utils/istDate');
 
+const FREEZE_ACTIVITY_TYPE = 'streak_freeze';
+
+function isFreezeOnlyActivityTypes(types) {
+  return Array.isArray(types)
+    && types.length > 0
+    && types.every((type) => type === FREEZE_ACTIVITY_TYPE);
+}
+
 function getAuditWeekDates(now = new Date()) {
   const today = toIstActivityDate(getIstDateKey(now));
   return Array.from({ length: 7 }, (_, index) => {
@@ -58,13 +66,18 @@ async function getUserStreak(userId, { now = new Date(), days = 365 } = {}) {
   const cutoff = new Date(now.getTime() - days * 86400000);
   const rows = await prisma.activityDay.findMany({
     where: { userId, activityDate: { gte: cutoff } },
-    select: { activityDate: true },
+    select: { activityDate: true, activityTypes: true },
     orderBy: { activityDate: 'asc' },
   });
-  return calculateStreak(rows.map(row => row.activityDate), now);
+  const activeDates = rows
+    .filter((row) => !isFreezeOnlyActivityTypes(row.activityTypes))
+    .map((row) => row.activityDate);
+  return calculateStreak(activeDates, now);
 }
 
 module.exports = {
+  FREEZE_ACTIVITY_TYPE,
+  isFreezeOnlyActivityTypes,
   calculateStreak,
   getAuditWeekDates,
   getUserStreak,

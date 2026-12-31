@@ -1,5 +1,5 @@
 const { prisma } = require('../config/prisma');
-const { calculateStreak, getAuditWeekDates } = require('./prismaStreakService');
+const { calculateStreak, getAuditWeekDates, isFreezeOnlyActivityTypes } = require('./prismaStreakService');
 const { getIstDateKey } = require('../utils/istDate');
 
 const WEEKLY_BADGE = {
@@ -34,10 +34,11 @@ async function awardWeeklyReward({ userId, weekKey, weekDates, auditRunId }) {
         lte: weekEnd,
         },
       },
-      select: { activityDate: true },
+      select: { activityDate: true, activityTypes: true },
     });
-    const evaluation = calculateStreak(activity.map(row => row.activityDate));
-    const activityDateKeys = new Set(activity.map((row) => getIstDateKey(row.activityDate)));
+    const activeRows = activity.filter((row) => !isFreezeOnlyActivityTypes(row.activityTypes));
+    const evaluation = calculateStreak(activeRows.map((row) => row.activityDate));
+    const activityDateKeys = new Set(activeRows.map((row) => getIstDateKey(row.activityDate)));
     const perfect = weekDates.every((date) => activityDateKeys.has(date));
 
     await tx.user.update({

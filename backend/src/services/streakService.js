@@ -8,6 +8,7 @@
 const { prisma } = require('../config/prisma');
 const { resolveUser } = require('../utils/userResolver');
 const { getIstDateKey, getIstDayOfWeek, toIstActivityDate } = require('../utils/istDate');
+const { FREEZE_ACTIVITY_TYPE, isFreezeOnlyActivityTypes } = require('./prismaStreakService');
 
 const BADGE_MILESTONES = [
   { days: 3, name: 'Spark Starter', emoji: '🌱', icon: 'Sprout', level: 1, freezeReward: 1 },
@@ -57,7 +58,7 @@ async function calculateStreak(uid, options = {}) {
     };
   }
 
-  const now = new Date();
+  const now = options.now instanceof Date ? options.now : new Date();
   // Track true continuous daily activity without artificial 90-day reset floor
   const rows = await prisma.activityDay.findMany({
     where: { userId: user.id },
@@ -66,19 +67,26 @@ async function calculateStreak(uid, options = {}) {
   });
 
   const dayMap = new Map();
+  const frozenDateSet = new Set();
   for (const row of rows) {
     const date = getIstDateKey(row.activityDate);
     const types = Array.isArray(row.activityTypes) ? row.activityTypes : [];
+    if (isFreezeOnlyActivityTypes(types)) {
+      if (!dayMap.has(date)) frozenDateSet.add(date);
+      continue;
+    }
+    frozenDateSet.delete(date);
+    const nonFreezeTypes = types.filter((type) => type !== FREEZE_ACTIVITY_TYPE);
     const existingDay = dayMap.get(date);
     if (existingDay) {
-      const mergedTypes = Array.from(new Set([...existingDay.activityTypes, ...types]));
+      const mergedTypes = Array.from(new Set([...existingDay.activityTypes, ...nonFreezeTypes]));
       existingDay.activityTypes = mergedTypes;
       existingDay.count = mergedTypes.length > 0 ? mergedTypes.length : existingDay.count;
     } else {
       dayMap.set(date, {
         date,
-        count: types.length > 0 ? types.length : 1,
-        activityTypes: types,
+        count: nonFreezeTypes.length > 0 ? nonFreezeTypes.length : 1,
+        activityTypes: nonFreezeTypes,
       });
     }
   }
@@ -87,13 +95,35 @@ async function calculateStreak(uid, options = {}) {
   const activeDateSet = new Set(activeDates);
   const longestStreak = computeLongestStreak(activeDates);
   const totalActiveDays = activeDates.length;
-  const initialStreakFreezes = computeStreakFreezes(longestStreak);
+  const earnedStreakFreezes = computeStreakFreezes(longestStreak);
+  const availableStreakFreezes = Math.max(0, earnedStreakFreezes - frozenDateSet.size);
 
-  const { currentStreak, streakFreezes } = computeCurrentStreakWithShields(
+  let { currentStreak, streakFreezes, consumedFreezeDate } = computeCurrentStreakWithShields(
     activeDateSet,
     now,
-    initialStreakFreezes,
+    availableStreakFreezes,
+    frozenDateSet,
   );
+
+  if (consumedFreezeDate && typeof prisma.activityDay?.upsert === 'function') {
+    const freezeDate = toIstActivityDate(consumedFreezeDate);
+    try {
+      await prisma.activityDay.upsert({
+        where: { userId_activityDate: { userId: user.id, activityDate: freezeDate } },
+        update: {},
+        create: {
+          userId: user.id,
+          activityDate: freezeDate,
+          activityTypes: [FREEZE_ACTIVITY_TYPE],
+        },
+      });
+      frozenDateSet.add(consumedFreezeDate);
+    } catch (err) {
+      console.warn('[StreakService] Failed to persist freeze shield consumption:', err?.message || err);
+      ({ currentStreak } = computeCurrentStreakWithShields(activeDateSet, now, 0, frozenDateSet));
+      streakFreezes = availableStreakFreezes;
+    }
+  }
 
   const effectiveLongest = Math.max(longestStreak, currentStreak);
   const grid = buildConsistencyGrid(activeDateSet, now);
@@ -132,11 +162,16 @@ function computeStreakFreezes(longestStreak) {
   return freezes;
 }
 
-function countConsecutive(activeDateSet, startDateStr) {
+function countConsecutive(activeDateSet, startDateStr, frozenDateSet = new Set()) {
   let count = 0;
-  let current = new Date(startDateStr + 'T00:00:00Z');
-  while (activeDateSet.has(toDateString(current))) {
-    count++;
+  const current = new Date(startDateStr + 'T00:00:00Z');
+  while (true) {
+    const dateStr = toDateString(current);
+    if (activeDateSet.has(dateStr)) {
+      count++;
+    } else if (!frozenDateSet.has(dateStr)) {
+      break;
+    }
     current.setUTCDate(current.getUTCDate() - 1);
   }
   return count;
@@ -144,47 +179,53 @@ function countConsecutive(activeDateSet, startDateStr) {
 
 /**
  * Computes current streak with accurate freeze shield deduction:
- * Only deducts a shield if user was active on day N-2, inactive on N-1, and has shields > 0.
- * Does NOT deduct shields for continuous dormancy.
+ * Only deducts a shield if user was active on day N-2, inactive and unfrozen on N-1, and has shields > 0.
+ * Previously persisted freeze dates bridge gaps without consuming additional shields.
  */
-function computeCurrentStreakWithShields(activeDateSet, now, initialFreezes = 2) {
+function computeCurrentStreakWithShields(activeDateSet, now, initialFreezes = 2, frozenDateSet = new Set()) {
   const today = toDateString(now);
   const yesterday = toDateString(new Date(now.getTime() - 86400000));
   const dayBeforeYesterday = toDateString(new Date(now.getTime() - 2 * 86400000));
 
   let streakFreezes = initialFreezes;
   let currentStreak = 0;
+  let consumedFreezeDate = null;
 
   const isActiveToday = activeDateSet.has(today);
   const isActiveYesterday = activeDateSet.has(yesterday);
+  const isFrozenYesterday = !isActiveYesterday && frozenDateSet.has(yesterday);
   const isActiveNMinus2 = activeDateSet.has(dayBeforeYesterday);
 
-  // Only deduct shield if user was active on N-2, inactive on N-1, and has shields > 0
-  const qualifiesForFreeze = isActiveNMinus2 && !isActiveYesterday && streakFreezes > 0;
+  // Only deduct a new shield if active on N-2, missed N-1 without a persisted freeze, and shields > 0
+  const qualifiesForFreeze = isActiveNMinus2 && !isActiveYesterday && !isFrozenYesterday && streakFreezes > 0;
 
   if (isActiveToday) {
-    if (isActiveYesterday) {
-      currentStreak = countConsecutive(activeDateSet, today);
+    if (isActiveYesterday || isFrozenYesterday) {
+      currentStreak = countConsecutive(activeDateSet, today, frozenDateSet);
     } else if (qualifiesForFreeze) {
       streakFreezes -= 1;
-      currentStreak = 1 + countConsecutive(activeDateSet, dayBeforeYesterday);
+      consumedFreezeDate = yesterday;
+      currentStreak = 1 + countConsecutive(activeDateSet, dayBeforeYesterday, frozenDateSet);
     } else {
       // Dormant on both N-2 and N-1, or had 0 shields: starts fresh today
       currentStreak = 1;
     }
   } else {
     if (isActiveYesterday) {
-      currentStreak = countConsecutive(activeDateSet, yesterday);
+      currentStreak = countConsecutive(activeDateSet, yesterday, frozenDateSet);
+    } else if (isFrozenYesterday) {
+      currentStreak = countConsecutive(activeDateSet, dayBeforeYesterday, frozenDateSet);
     } else if (qualifiesForFreeze) {
       streakFreezes -= 1;
-      currentStreak = countConsecutive(activeDateSet, dayBeforeYesterday);
+      consumedFreezeDate = yesterday;
+      currentStreak = countConsecutive(activeDateSet, dayBeforeYesterday, frozenDateSet);
     } else {
       // Inactive today and yesterday without freeze shield coverage: streak reset
       currentStreak = 0;
     }
   }
 
-  return { currentStreak, streakFreezes };
+  return { currentStreak, streakFreezes, consumedFreezeDate };
 }
 
 function computeCurrentStreak(activeDateSet, now) {
@@ -214,19 +255,18 @@ function computeBadges(currentStreak, longestStreak, totalActiveDays) {
   const earned = BADGE_MILESTONES.filter((b) => bestStreak >= b.days);
   const remaining = BADGE_MILESTONES.filter((b) => bestStreak < b.days);
   const next = remaining.length > 0 ? remaining[0] : null;
-  const daysToNext = next ? next.days - currentStreak : 0;
+  const daysToNext = next ? Math.max(0, next.days - currentStreak) : 0;
 
   let progress = 0;
   if (next) {
-    const prevMilestoneDays = earned.length > 0 ? earned[earned.length - 1].days : 0;
-    const range = next.days - prevMilestoneDays;
-    const completed = currentStreak - prevMilestoneDays;
-    progress = range > 0 ? Math.max(0, Math.min(100, Math.round((completed / range) * 100))) : 0;
+    // Measure progress consistently against currentStreak (0..next.days) so progress never goes negative
+    const completed = Math.max(0, Math.min(next.days, currentStreak));
+    progress = next.days > 0 ? Math.max(0, Math.min(100, Math.round((completed / next.days) * 100))) : 0;
   } else {
     progress = 100;
   }
 
-  return { earned, next, daysToNext: Math.max(0, daysToNext), progress, totalActiveDays };
+  return { earned, next, daysToNext, progress, totalActiveDays };
 }
 
 function buildConsistencyGrid(activeDateSet, now) {
@@ -260,6 +300,8 @@ module.exports = {
   calculateStreak,
   recordCheckIn,
   BADGE_MILESTONES,
+  FREEZE_ACTIVITY_TYPE,
+  isFreezeOnlyActivityTypes,
   computeStreakFreezes,
   computeCurrentStreak,
   computeCurrentStreakWithShields,
