@@ -1,6 +1,12 @@
 const { prisma } = require('../config/prisma');
-const { calculateStreak, getAuditWeekDates, isFreezeOnlyActivityTypes } = require('./prismaStreakService');
-const { getIstDateKey } = require('../utils/istDate');
+const { getAuditWeekDates, isFreezeOnlyActivityTypes } = require('./prismaStreakService');
+const {
+  FREEZE_ACTIVITY_TYPE,
+  computeStreakFreezes,
+  computeCurrentStreakWithShields,
+  computeLongestStreak,
+} = require('./streakService');
+const { getIstDateKey, toIstActivityDate } = require('../utils/istDate');
 
 const WEEKLY_BADGE = {
   id: 'weekly_warrior',
@@ -22,31 +28,77 @@ async function ensureWeeklyBadge(tx) {
 
 async function awardWeeklyReward({ userId, weekKey, weekDates, auditRunId }) {
   return prisma.$transaction(async (tx) => {
-    const weekStart = new Date(`${weekDates[0]}T00:00:00.000Z`);
     const weekEnd = new Date(`${weekDates[6]}T23:59:59.999Z`);
-    const cutoff = new Date(weekStart);
-    cutoff.setUTCDate(cutoff.getUTCDate() - 365);
+    // Load full history up to weekEnd (no 365-day cutoff) to avoid truncating lifetime streaks/totals
     const activity = await tx.activityDay.findMany({
       where: {
         userId,
-        activityDate: {
-        gte: cutoff,
-        lte: weekEnd,
-        },
+        activityDate: { lte: weekEnd },
       },
       select: { activityDate: true, activityTypes: true },
+      orderBy: { activityDate: 'asc' },
     });
-    const activeRows = activity.filter((row) => !isFreezeOnlyActivityTypes(row.activityTypes));
-    const evaluation = calculateStreak(activeRows.map((row) => row.activityDate));
-    const activityDateKeys = new Set(activeRows.map((row) => getIstDateKey(row.activityDate)));
-    const perfect = weekDates.every((date) => activityDateKeys.has(date));
+
+    const activeDateSet = new Set();
+    const frozenDateSet = new Set();
+    for (const row of activity) {
+      const dateKey = getIstDateKey(row.activityDate);
+      const types = Array.isArray(row.activityTypes) ? row.activityTypes : [];
+      if (isFreezeOnlyActivityTypes(types)) {
+        if (!activeDateSet.has(dateKey)) frozenDateSet.add(dateKey);
+        continue;
+      }
+      frozenDateSet.delete(dateKey);
+      activeDateSet.add(dateKey);
+    }
+
+    const activeDates = Array.from(activeDateSet).sort();
+    const computedLongest = computeLongestStreak(activeDates);
+    const existingUser = typeof tx.user?.findUnique === 'function'
+      ? await tx.user.findUnique({
+          where: { id: userId },
+          select: { longestStreak: true, totalActiveDays: true },
+        })
+      : null;
+
+    const baselineLongest = Math.max(Number(existingUser?.longestStreak || 0), computedLongest);
+    const availableFreezes = Math.max(0, computeStreakFreezes(baselineLongest) - frozenDateSet.size);
+    const refNow = toIstActivityDate(weekDates[6]);
+    let { currentStreak, consumedFreezeDate } = computeCurrentStreakWithShields(
+      activeDateSet,
+      refNow,
+      availableFreezes,
+      frozenDateSet,
+    );
+
+    if (consumedFreezeDate && typeof tx.activityDay?.upsert === 'function') {
+      const freezeDate = toIstActivityDate(consumedFreezeDate);
+      try {
+        await tx.activityDay.upsert({
+          where: { userId_activityDate: { userId, activityDate: freezeDate } },
+          update: {},
+          create: {
+            userId,
+            activityDate: freezeDate,
+            activityTypes: [FREEZE_ACTIVITY_TYPE],
+          },
+        });
+      } catch (err) {
+        console.warn('[WeeklyWarrior] Failed to persist freeze shield consumption:', err?.message || err);
+        ({ currentStreak } = computeCurrentStreakWithShields(activeDateSet, refNow, 0, frozenDateSet));
+      }
+    }
+
+    const longestStreak = Math.max(baselineLongest, currentStreak);
+    const totalActiveDays = Math.max(Number(existingUser?.totalActiveDays || 0), activeDates.length);
+    const perfect = weekDates.every((date) => activeDateSet.has(date));
 
     await tx.user.update({
       where: { id: userId },
       data: {
-        currentStreak: evaluation.currentStreak,
-        longestStreak: evaluation.longestStreak,
-        totalActiveDays: evaluation.totalActiveDays,
+        currentStreak,
+        longestStreak,
+        totalActiveDays,
       },
     });
 

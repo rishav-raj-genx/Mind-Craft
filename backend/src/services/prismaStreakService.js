@@ -9,11 +9,15 @@ function isFreezeOnlyActivityTypes(types) {
     && types.every((type) => type === FREEZE_ACTIVITY_TYPE);
 }
 
+/**
+ * Returns the 7 IST date keys ending on `now`'s IST date inclusive ([today - 6 .. today]).
+ * When invoked on Sunday 23:59 IST, this covers Monday through Sunday inclusive.
+ */
 function getAuditWeekDates(now = new Date()) {
   const today = toIstActivityDate(getIstDateKey(now));
   return Array.from({ length: 7 }, (_, index) => {
     const date = new Date(today);
-    date.setUTCDate(today.getUTCDate() - (7 - index));
+    date.setUTCDate(today.getUTCDate() - (6 - index));
     return getIstDateKey(date);
   });
 }

@@ -105,7 +105,8 @@ const {
   getBadgeHistory,
   BADGE_DEFINITIONS,
 } = require('../src/services/badgeCalculator');
-const { runWeeklyAudit, BONUS_TOKENS } = require('../src/services/weeklyWarriorService');
+const { awardWeeklyReward, runWeeklyAudit, BONUS_TOKENS } = require('../src/services/weeklyWarriorService');
+const { getAuditWeekDates } = require('../src/services/prismaStreakService');
 
 const SEEDED_BADGE_IDS = [
   'first_step',
@@ -247,6 +248,106 @@ describe('20-Badge Inventory Alignment & UserBadge Persistence', () => {
           amount: BONUS_TOKENS,
           reason: 'weekly_warrior_bonus',
         }),
+      }),
+    );
+  });
+
+  it('getAuditWeekDates covers Monday through Sunday inclusive at Sunday 23:59 IST', () => {
+    // 2026-11-22 23:59:00 IST === 2026-11-22T18:29:00.000Z (Sunday)
+    const sundayLateIst = new Date('2026-11-22T18:29:00.000Z');
+    expect(getAuditWeekDates(sundayLateIst)).toEqual([
+      '2026-11-16',
+      '2026-11-17',
+      '2026-11-18',
+      '2026-11-19',
+      '2026-11-20',
+      '2026-11-21',
+      '2026-11-22',
+    ]);
+  });
+
+  it('awardWeeklyReward preserves >365-day longestStreak and totalActiveDays without cutoff', async () => {
+    const weekDates = [
+      '2026-11-16',
+      '2026-11-17',
+      '2026-11-18',
+      '2026-11-19',
+      '2026-11-20',
+      '2026-11-21',
+      '2026-11-22',
+    ];
+    // 20 consecutive days over 400 days ago + 7 days in the current audit week
+    const oldRun = Array.from({ length: 20 }, (_, i) => {
+      const day = String(i + 1).padStart(2, '0');
+      return { activityDate: new Date(`2025-10-${day}T00:00:00.000Z`), activityTypes: ['app_open'] };
+    });
+    const recentRun = weekDates.map((d) => ({
+      activityDate: new Date(`${d}T00:00:00.000Z`),
+      activityTypes: ['app_open'],
+    }));
+    mockPrisma.activityDay.findMany.mockResolvedValueOnce([...oldRun, ...recentRun]);
+    mockPrisma.user.findUnique.mockResolvedValueOnce({ longestStreak: 25, totalActiveDays: 40 });
+
+    const res = await awardWeeklyReward({
+      userId: mockUser.id,
+      weekKey: `${weekDates[0]}_${weekDates[6]}`,
+      weekDates,
+      auditRunId: 'run-history',
+    });
+
+    expect(res.perfect).toBe(true);
+    // Query must not apply a 365-day gte cutoff
+    const queryWhere = mockPrisma.activityDay.findMany.mock.calls[0][0].where;
+    expect(queryWhere.activityDate.gte).toBeUndefined();
+    expect(mockPrisma.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: mockUser.id },
+        data: {
+          currentStreak: 7,
+          longestStreak: 25,
+          totalActiveDays: 40,
+        },
+      }),
+    );
+  });
+
+  it('awardWeeklyReward preserves shield-protected currentStreak instead of resetting to 0', async () => {
+    const weekDates = [
+      '2026-11-16',
+      '2026-11-17',
+      '2026-11-18',
+      '2026-11-19',
+      '2026-11-20',
+      '2026-11-21',
+      '2026-11-22',
+    ];
+    // Active Mon-Fri, freeze marker on Saturday, inactive Sunday
+    mockPrisma.activityDay.findMany.mockResolvedValueOnce([
+      { activityDate: new Date('2026-11-16T00:00:00.000Z'), activityTypes: ['app_open'] },
+      { activityDate: new Date('2026-11-17T00:00:00.000Z'), activityTypes: ['app_open'] },
+      { activityDate: new Date('2026-11-18T00:00:00.000Z'), activityTypes: ['app_open'] },
+      { activityDate: new Date('2026-11-19T00:00:00.000Z'), activityTypes: ['app_open'] },
+      { activityDate: new Date('2026-11-20T00:00:00.000Z'), activityTypes: ['app_open'] },
+      { activityDate: new Date('2026-11-21T00:00:00.000Z'), activityTypes: ['streak_freeze'] },
+    ]);
+    mockPrisma.user.findUnique.mockResolvedValueOnce({ longestStreak: 5, totalActiveDays: 5 });
+
+    const res = await awardWeeklyReward({
+      userId: mockUser.id,
+      weekKey: `${weekDates[0]}_${weekDates[6]}`,
+      weekDates,
+      auditRunId: 'run-shield',
+    });
+
+    expect(res.perfect).toBe(false);
+    expect(mockPrisma.user.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: mockUser.id },
+        data: {
+          currentStreak: 5,
+          longestStreak: 5,
+          totalActiveDays: 5,
+        },
       }),
     );
   });
