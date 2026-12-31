@@ -645,12 +645,6 @@ const handleCompleteSession = async (req, res, next) => {
       try {
         await awardSessionComplete(session.teacher.clerkUserId, session.learner.clerkUserId, targetSessionId);
       } catch (_e) { }
-      try {
-        await Promise.all([
-          evaluateAndPersistBadges(session.teacher?.clerkUserId || session.teacherId).catch(() => {}),
-          evaluateAndPersistBadges(session.learner?.clerkUserId || session.learnerId).catch(() => {}),
-        ]);
-      } catch (_e) { }
       if (typeof invalidateProfileCache === 'function') {
         await invalidateProfileCache(session.teacherId, session.learnerId);
       }

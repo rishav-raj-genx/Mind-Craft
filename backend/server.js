@@ -39,6 +39,7 @@ const { getRedisClients, closeRedis } = require('./src/config/redis');
 const { startChatPersistenceWorker, closeChatPersistenceWorker } = require('./src/workers/chatPersistenceWorker');
 const cron = require('node-cron');
 const weeklyWarriorService = require('./src/services/weeklyWarriorService');
+const { autoCompleteExpiredSessions } = require('./src/services/sessionRouter');
 
 // ── Express app ──────────────────────────────────────────────────────
 const app = express();
@@ -338,6 +339,16 @@ async function boot() {
   );
   console.log('   ✔ Weekly Warrior cron scheduled (Sundays 23:59)');
 
+  // 1d. Auto-complete expired UPCOMING sessions every 5 minutes
+  const sessionAutoCompleteCronTask = cron.schedule('*/5 * * * *', async () => {
+    try {
+      await autoCompleteExpiredSessions();
+    } catch (cronErr) {
+      console.warn('   ⚠️ Session auto-complete cron failed:', cronErr.message);
+    }
+  });
+  console.log('   ✔ Session auto-complete cron scheduled (every 5 minutes)');
+
   // 2. Start listening
   httpServer.listen(PORT, () => {
     console.log(`\n🚀 Mindcraft backend listening on port ${PORT}`);
@@ -353,6 +364,9 @@ async function boot() {
 
     if (weeklyCronTask) {
       weeklyCronTask.stop();
+    }
+    if (sessionAutoCompleteCronTask) {
+      sessionAutoCompleteCronTask.stop();
     }
 
     const forceExitTimeout = setTimeout(() => {

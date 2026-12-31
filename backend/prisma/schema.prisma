@@ -365,6 +365,7 @@ model TutoringSession {
   thread       ChatThread?   @relation(fields: [threadId], references: [id], onDelete: SetNull)
   chatMessages ChatMessage[]
 
+  @@index([status, scheduledFor])
   @@index([teacherId, status, scheduledFor])
   @@index([learnerId, status, scheduledFor])
 }

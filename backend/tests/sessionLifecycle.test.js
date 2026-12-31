@@ -118,8 +118,10 @@ const mockPrisma = {
         if (where.id?.not && s.id === where.id.not) return false;
         if (where.status?.in ? !where.status.in.includes(s.status) : where.status && s.status !== where.status) return false;
         if (where.completionKey?.not === null && !s.completionKey) return false;
+        if (where.scheduledFor?.not === null && !s.scheduledFor) return false;
         if (where.scheduledFor?.gt && !(new Date(s.scheduledFor) > where.scheduledFor.gt)) return false;
         if (where.scheduledFor?.lt && !(new Date(s.scheduledFor) < where.scheduledFor.lt)) return false;
+        if (where.scheduledFor?.lte && !(new Date(s.scheduledFor) <= where.scheduledFor.lte)) return false;
         if (Array.isArray(where.OR)) {
           return where.OR.some((c) => (c.teacherId && s.teacherId === c.teacherId) || (c.learnerId && s.learnerId === c.learnerId));
         }
@@ -1134,6 +1136,115 @@ describe('Session Lifecycle, Overlap, Reschedule, Calendar & Mutual Rating', () 
           location: 'b'.repeat(201),
         });
       expect(longLocation.status).toBe(400);
+    });
+  });
+
+  describe('autoCompleteExpiredSessions', () => {
+    const { autoCompleteExpiredSessions } = require('../src/services/sessionRouter');
+    const { awardSessionComplete } = require('../src/services/tokenEconomy');
+
+    it('auto-completes expired UPCOMING sessions, notifies both participants, awards tokens, and is idempotent across sweeps', async () => {
+      const now = new Date('2026-12-31T10:00:00.000Z');
+      const expiredSession = {
+        id: 'sess-expired-1',
+        teacherId: 'tutor-1',
+        learnerId: 'learner-1',
+        threadId: 'thread-auto-1',
+        title: 'Graph Theory',
+        mode: 'ONLINE',
+        status: 'UPCOMING',
+        scheduledFor: new Date(now.getTime() - 70 * 60000), // ended 10m ago (> 5m grace)
+        duration: 60,
+      };
+      const graceSession = {
+        id: 'sess-grace-1',
+        teacherId: 'tutor-1',
+        learnerId: 'learner-1',
+        title: 'Within Grace',
+        mode: 'ONLINE',
+        status: 'UPCOMING',
+        scheduledFor: new Date(now.getTime() - 62 * 60000), // ended 2m ago (< 5m grace)
+        duration: 60,
+      };
+      const activeSession = {
+        id: 'sess-active-1',
+        teacherId: 'tutor-1',
+        learnerId: 'learner-1',
+        title: 'Still Running',
+        mode: 'ONLINE',
+        status: 'UPCOMING',
+        scheduledFor: new Date(now.getTime() - 20 * 60000),
+        duration: 60,
+      };
+
+      mockState.threads['thread-auto-1'] = {
+        id: 'thread-auto-1',
+        participants: [{ userId: 'tutor-1', leftAt: null }, { userId: 'learner-1', leftAt: null }],
+        lastMessage: null,
+        lastMessageAt: null,
+        lastSenderId: null,
+      };
+      mockState.sessions.push(expiredSession, graceSession, activeSession);
+      const initialTeacherTotal = mockState.users['tutor-1'].totalSessions || 0;
+      const initialLearnerTotal = mockState.users['learner-1'].totalSessions || 0;
+      awardSessionComplete.mockClear();
+      mockEmitToUser.mockClear();
+
+      const firstSweep = await autoCompleteExpiredSessions({ now, graceMinutes: 5 });
+      expect(firstSweep).toMatchObject({ due: 1, completed: 1, skipped: 0, failed: 0 });
+      expect(mockState.sessions.find((s) => s.id === 'sess-expired-1').status).toBe('COMPLETED');
+      expect(mockState.sessions.find((s) => s.id === 'sess-grace-1').status).toBe('UPCOMING');
+      expect(mockState.sessions.find((s) => s.id === 'sess-active-1').status).toBe('UPCOMING');
+
+      expect(mockState.users['tutor-1'].totalSessions).toBe(initialTeacherTotal + 1);
+      expect(mockState.users['learner-1'].totalSessions).toBe(initialLearnerTotal + 1);
+      expect(awardSessionComplete).toHaveBeenCalledTimes(1);
+      expect(awardSessionComplete).toHaveBeenCalledWith('clerk-tutor-1', 'clerk-learner-1', 'sess-expired-1');
+
+      // Both learner and teacher receive completion/rating notification
+      const notifiedUserIds = mockEmitToUser.mock.calls
+        .filter(([, event, payload]) => event === 'global_notification' && payload?.subType === 'rate_session')
+        .map(([userId]) => userId);
+      expect(notifiedUserIds).toContain('learner-1');
+      expect(notifiedUserIds).toContain('tutor-1');
+
+      // Running the sweep again must be a no-op (no double increment or double token award)
+      const secondSweep = await autoCompleteExpiredSessions({ now, graceMinutes: 5 });
+      expect(secondSweep).toMatchObject({ due: 0, completed: 0, skipped: 0, failed: 0 });
+      expect(mockState.users['tutor-1'].totalSessions).toBe(initialTeacherTotal + 1);
+      expect(mockState.users['learner-1'].totalSessions).toBe(initialLearnerTotal + 1);
+      expect(awardSessionComplete).toHaveBeenCalledTimes(1);
+    });
+
+    it('isolates per-session errors and treats concurrent 409 completion as skipped', async () => {
+      const now = new Date('2026-12-31T10:00:00.000Z');
+      mockState.sessions.push(
+        {
+          id: 'sess-race-409',
+          teacherId: 'tutor-1',
+          learnerId: 'learner-1',
+          title: 'Raced Session',
+          mode: 'ONLINE',
+          status: 'UPCOMING',
+          scheduledFor: new Date(now.getTime() - 90 * 60000),
+          duration: 60,
+        },
+        {
+          id: 'sess-ok-2',
+          teacherId: 'tutor-1',
+          learnerId: 'learner-1',
+          title: 'Succeeds After Skip',
+          mode: 'ONLINE',
+          status: 'UPCOMING',
+          scheduledFor: new Date(now.getTime() - 80 * 60000),
+          duration: 60,
+        },
+      );
+
+      mockPrisma.tutoringSession.updateMany.mockResolvedValueOnce({ count: 0 });
+      const res = await autoCompleteExpiredSessions({ now, graceMinutes: 5 });
+      expect(res).toMatchObject({ due: 2, completed: 1, skipped: 1, failed: 0 });
+      expect(mockState.sessions.find((s) => s.id === 'sess-ok-2').status).toBe('COMPLETED');
     });
   });
 });
