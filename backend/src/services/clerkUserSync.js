@@ -3,11 +3,17 @@ const { invalidateMatchingFeeds } = require('./matchingCache');
 const { invalidateAuthUserCache } = require('./authUserCache');
 const { permanentlyDeleteUser } = require('./accountDeletion');
 
-async function safeInvalidate(userId, ...clerkUserIds) {
+async function safeInvalidate(userId, clerkUserIds, { matchingFeeds = true } = {}) {
   await Promise.all([
-    typeof invalidateMatchingFeeds === 'function' ? invalidateMatchingFeeds(userId) : undefined,
+    matchingFeeds && typeof invalidateMatchingFeeds === 'function' ? invalidateMatchingFeeds(userId) : undefined,
     invalidateAuthUserCache(...clerkUserIds),
   ]);
+}
+
+function hasMatchingIdentityChange(existing, nextFields) {
+  return existing.name !== nextFields.name
+    || (existing.photoUrl ?? null) !== (nextFields.photoUrl ?? null)
+    || Boolean(existing.deletedAt);
 }
 
 function getPrimaryEmail(data) {
@@ -74,7 +80,10 @@ async function updateExistingUser(existing, fields) {
       deletedAt: null,
     },
   });
-  await safeInvalidate(updated.id, fields.clerkUserId, existing.clerkUserId);
+  const shouldInvalidateMatching = hasMatchingIdentityChange(existing, dbFields);
+  await safeInvalidate(updated.id, [fields.clerkUserId, existing.clerkUserId], {
+    matchingFeeds: shouldInvalidateMatching,
+  });
   return updated;
 }
 
@@ -92,7 +101,7 @@ async function syncCreatedUser(data) {
 
       const created = await prisma.user.create({ data: dbFields });
       console.log(`[Clerk Webhook] Created new user with clerkUserId: ${fields.clerkUserId}`);
-      await safeInvalidate(created.id, fields.clerkUserId);
+      await safeInvalidate(created.id, [fields.clerkUserId]);
       return created;
     } catch (err) {
       if (!['P2002', 'P2025', 'P2034'].includes(err.code) || attempt === 2) {
@@ -137,7 +146,10 @@ async function syncUpdatedUser(data) {
         },
       });
       console.log(`[Clerk Webhook] Updated user ${fields.clerkUserId}`);
-      await safeInvalidate(updated.id, fields.clerkUserId, existing.clerkUserId);
+      const shouldInvalidateMatching = hasMatchingIdentityChange(existing, dbFields);
+      await safeInvalidate(updated.id, [fields.clerkUserId, existing.clerkUserId], {
+        matchingFeeds: shouldInvalidateMatching,
+      });
       return updated;
     }
     return syncCreatedUser(data);

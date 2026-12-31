@@ -38,41 +38,41 @@ async function setCachedFeed(key, value, ttlSeconds = DEFAULT_CACHE_TTL_SECONDS)
 }
 
 const MATCH_FEED_PREFIX = 'match-feed:v1';
+const MATCH_FEED_EPOCH_KEY = `${MATCH_FEED_PREFIX}:epoch`;
 
-async function deleteMatchingKeys(client, pattern) {
-  if (typeof client.scan === 'function') {
-    let cursor = '0';
-    do {
-      const [nextCursor, keys] = await client.scan(cursor, 'MATCH', pattern, 'COUNT', 100);
-      cursor = nextCursor;
-      if (Array.isArray(keys) && keys.length > 0) {
-        await client.del(...keys);
-      }
-    } while (cursor !== '0');
-    return;
-  }
-
-  if (typeof client.keys === 'function') {
-    const keys = await client.keys(pattern);
-    if (Array.isArray(keys) && keys.length > 0) {
-      await client.del(...keys);
-    }
+async function getFeedEpoch() {
+  const client = getRedisClient();
+  if (!client) return '0';
+  try {
+    if (client.status === 'wait') await client.connect();
+    const value = await client.get(MATCH_FEED_EPOCH_KEY);
+    return value ? String(value) : '0';
+  } catch (error) {
+    console.warn('Matching cache epoch read skipped:', error.message);
+    return '0';
   }
 }
 
-async function invalidateMatchingFeeds(userId) {
+async function invalidateMatchingFeeds(_userId) {
   const client = getRedisClient();
   if (!client) return;
   try {
     if (client.status === 'wait') await client.connect();
-    // Clear the user's feed and all peer/campus match feeds so new/updated peers appear immediately
-    if (userId) {
-      await deleteMatchingKeys(client, `${MATCH_FEED_PREFIX}:${userId}:*`);
+    if (typeof client.incr !== 'function') {
+      throw new Error('Redis client does not support INCR');
     }
-    await deleteMatchingKeys(client, `${MATCH_FEED_PREFIX}:*`);
+    // O(1) epoch bump invalidates stale feeds without SCAN/KEYS/DEL across Redis
+    await client.incr(MATCH_FEED_EPOCH_KEY);
   } catch (error) {
     console.warn('Matching cache invalidation skipped:', error.message);
   }
 }
 
-module.exports = { getCachedFeed, setCachedFeed, invalidateMatchingFeeds };
+module.exports = {
+  MATCH_FEED_PREFIX,
+  MATCH_FEED_EPOCH_KEY,
+  getCachedFeed,
+  setCachedFeed,
+  getFeedEpoch,
+  invalidateMatchingFeeds,
+};

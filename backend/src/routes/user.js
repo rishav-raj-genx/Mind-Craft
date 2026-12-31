@@ -25,6 +25,30 @@ const PROFILE_INCLUDE = {
 const TRANSACTION_OPTIONS = { maxWait: 10000, timeout: 15000 };
 const MAX_MEDIA_BYTES = 2 * 1024 * 1024;
 
+const MATCHING_USER_FIELDS = [
+  'name',
+  'photoUrl',
+  'collegeId',
+  'collegeLocation',
+  'departmentId',
+  'year',
+  'deletedAt',
+];
+
+function normalizeComparableValue(value) {
+  if (value === undefined || value === null) return null;
+  if (value instanceof Date) return value.getTime();
+  return value;
+}
+
+function didMatchingFieldsChange(before, nextData) {
+  if (!before) return true;
+  return MATCHING_USER_FIELDS.some((field) => (
+    Object.prototype.hasOwnProperty.call(nextData, field)
+    && normalizeComparableValue(before[field]) !== normalizeComparableValue(nextData[field])
+  ));
+}
+
 async function safeInvalidateMatchingFeeds(userId) {
   if (typeof invalidateMatchingFeeds === 'function') {
     await invalidateMatchingFeeds(userId);
@@ -223,7 +247,18 @@ async function resolveSkillSelections(prismaClient, teaches, learns) {
 }
 
 async function syncUserSkillsInTx(tx, userId, kind, resolvedSkills) {
-  if (!Array.isArray(resolvedSkills)) return;
+  if (!Array.isArray(resolvedSkills)) return false;
+  let skillsChanged = true;
+  if (typeof tx.userSkill?.findMany === 'function') {
+    const existingRows = await tx.userSkill.findMany({
+      where: { userId, kind },
+      select: { skillId: true },
+    });
+    const prevIds = new Set((existingRows || []).map((row) => row.skillId));
+    const nextIds = new Set(resolvedSkills.map((skill) => skill.id));
+    skillsChanged = prevIds.size !== nextIds.size
+      || [...nextIds].some((id) => !prevIds.has(id));
+  }
   await tx.userSkill.deleteMany({
     where: { userId, kind },
   });
@@ -241,6 +276,7 @@ async function syncUserSkillsInTx(tx, userId, kind, resolvedSkills) {
       update: {},
     });
   }
+  return skillsChanged;
 }
 
 async function findOrCreateByInsensitiveName(model, cleanName, createData, updateData) {
@@ -443,6 +479,7 @@ router.post('/register', requireClerkAuth, async (req, res, next) => {
       learnSkills,
     } = await prepareProfileDependencies(req.body);
 
+    let shouldInvalidateMatching = false;
     const user = await withPrismaRaceRetry(() => prisma.$transaction(async (tx) => {
       const existing = await findUserByIdentity(tx, clerkUserId, email);
       if (existing && existing.deletedAt) {
@@ -479,8 +516,12 @@ router.post('/register', requireClerkAuth, async (req, res, next) => {
             data: { clerkUserId, ...userData },
           });
 
-      await syncUserSkillsInTx(tx, savedUser.id, 'TEACHES', teachSkills);
-      await syncUserSkillsInTx(tx, savedUser.id, 'LEARNS', learnSkills);
+      const teachesChanged = await syncUserSkillsInTx(tx, savedUser.id, 'TEACHES', teachSkills);
+      const learnsChanged = await syncUserSkillsInTx(tx, savedUser.id, 'LEARNS', learnSkills);
+      shouldInvalidateMatching = !existing
+        || didMatchingFieldsChange(existing, userData)
+        || teachesChanged
+        || learnsChanged;
       await upsertInitialActivityDay(tx, savedUser.id);
 
       return tx.user.findUnique
@@ -488,7 +529,9 @@ router.post('/register', requireClerkAuth, async (req, res, next) => {
         : savedUser;
     }, TRANSACTION_OPTIONS));
 
-    await safeInvalidateMatchingFeeds(user.id);
+    if (shouldInvalidateMatching) {
+      await safeInvalidateMatchingFeeds(user.id);
+    }
     await safeInvalidateAuthUser(clerkUserId);
 
     const regUid = user.clerkUserId || clerkUserId;
@@ -546,6 +589,7 @@ router.post('/sync', requireClerkAuth, async (req, res, next) => {
       learnSkills,
     } = await prepareProfileDependencies(req.body);
 
+    let shouldInvalidateMatching = false;
     const syncedUser = await withPrismaRaceRetry(() => prisma.$transaction(async (tx) => {
       const existing = await findUserByIdentity(tx, clerkUserId, email);
       if (existing && existing.deletedAt) {
@@ -580,15 +624,21 @@ router.post('/sync', requireClerkAuth, async (req, res, next) => {
             data: { clerkUserId, ...userData, deletedAt: null },
           });
 
-      await syncUserSkillsInTx(tx, u.id, 'TEACHES', teachSkills);
-      await syncUserSkillsInTx(tx, u.id, 'LEARNS', learnSkills);
+      const teachesChanged = await syncUserSkillsInTx(tx, u.id, 'TEACHES', teachSkills);
+      const learnsChanged = await syncUserSkillsInTx(tx, u.id, 'LEARNS', learnSkills);
+      shouldInvalidateMatching = !existing
+        || didMatchingFieldsChange(existing, { ...userData, deletedAt: null })
+        || teachesChanged
+        || learnsChanged;
 
       return tx.user.findUnique
         ? (await tx.user.findUnique({ where: { id: u.id }, include: PROFILE_INCLUDE })) || u
         : u;
     }, TRANSACTION_OPTIONS));
 
-    await safeInvalidateMatchingFeeds(syncedUser.id);
+    if (shouldInvalidateMatching) {
+      await safeInvalidateMatchingFeeds(syncedUser.id);
+    }
     await safeInvalidateAuthUser(clerkUserId);
 
     const fullUser = await resolveUser(syncedUser.id, {
@@ -629,29 +679,37 @@ async function handleProfileUpdate(targetUser, payload) {
     departmentId: targetUser.departmentId,
   });
 
+  const updateData = {
+    ...(name !== undefined ? { name } : {}),
+    ...(collegeId !== undefined ? { collegeId } : {}),
+    ...(collegeLocation !== undefined ? { collegeLocation } : {}),
+    ...(departmentId !== undefined ? { departmentId } : {}),
+    ...(year !== undefined ? { year: String(year) } : {}),
+    ...(validatedPhotoUrl !== undefined ? { photoUrl: validatedPhotoUrl } : {}),
+    ...(validatedBannerUrl !== undefined ? { bannerUrl: validatedBannerUrl } : {}),
+    ...(gender !== undefined ? { gender } : {}),
+    ...(latitude !== undefined ? { latitude: Number(latitude) } : {}),
+    ...(longitude !== undefined ? { longitude: Number(longitude) } : {}),
+    profileComplete: true,
+  };
+
+  let shouldInvalidateMatching = false;
   await withPrismaRaceRetry(() => prisma.$transaction(async (tx) => {
     await tx.user.update({
       where: { id: targetUser.id },
-      data: {
-        ...(name !== undefined ? { name } : {}),
-        ...(collegeId !== undefined ? { collegeId } : {}),
-        ...(collegeLocation !== undefined ? { collegeLocation } : {}),
-        ...(departmentId !== undefined ? { departmentId } : {}),
-        ...(year !== undefined ? { year: String(year) } : {}),
-        ...(validatedPhotoUrl !== undefined ? { photoUrl: validatedPhotoUrl } : {}),
-        ...(validatedBannerUrl !== undefined ? { bannerUrl: validatedBannerUrl } : {}),
-        ...(gender !== undefined ? { gender } : {}),
-        ...(latitude !== undefined ? { latitude: Number(latitude) } : {}),
-        ...(longitude !== undefined ? { longitude: Number(longitude) } : {}),
-        profileComplete: true,
-      },
+      data: updateData,
     });
 
-    await syncUserSkillsInTx(tx, targetUser.id, 'TEACHES', teachSkills);
-    await syncUserSkillsInTx(tx, targetUser.id, 'LEARNS', learnSkills);
+    const teachesChanged = await syncUserSkillsInTx(tx, targetUser.id, 'TEACHES', teachSkills);
+    const learnsChanged = await syncUserSkillsInTx(tx, targetUser.id, 'LEARNS', learnSkills);
+    shouldInvalidateMatching = didMatchingFieldsChange(targetUser, updateData)
+      || teachesChanged
+      || learnsChanged;
   }, TRANSACTION_OPTIONS));
 
-  await safeInvalidateMatchingFeeds(targetUser.id);
+  if (shouldInvalidateMatching) {
+    await safeInvalidateMatchingFeeds(targetUser.id);
+  }
   await safeInvalidateAuthUser(targetUser.clerkUserId);
 
   const updated = await resolveUser(targetUser.id, {

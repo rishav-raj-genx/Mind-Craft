@@ -1,7 +1,12 @@
 const { Prisma } = require('@prisma/client');
 const { prisma } = require('../config/prisma');
 const { resolveUser } = require('../utils/userResolver');
-const { getCachedFeed, setCachedFeed } = require('./matchingCache');
+const {
+  MATCH_FEED_PREFIX,
+  getCachedFeed,
+  setCachedFeed,
+  getFeedEpoch,
+} = require('./matchingCache');
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 50;
@@ -164,11 +169,12 @@ async function queryMatches(uid, options = {}) {
   const requester = await resolveUser(uid);
   if (!requester) return [];
 
-  const updatedAtEpoch = requester.updatedAt ? new Date(requester.updatedAt).getTime() : 0;
+  const feedPrefix = MATCH_FEED_PREFIX || 'match-feed:v1';
+  const epoch = typeof getFeedEpoch === 'function' ? await getFeedEpoch() : '0';
   const cacheKey = [
-    'match-feed:v1',
-    uid,
-    updatedAtEpoch,
+    feedPrefix,
+    requester.id,
+    epoch,
     sameCollegeOnly ? 'strict' : 'broad',
     skillFilter || 'all',
     collegeFilter ? collegeFilter.toLowerCase() : 'all',

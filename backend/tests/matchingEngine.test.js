@@ -11,6 +11,11 @@ const mockRedisClient = {
     mockRedisStore.set(key, value);
     return 'OK';
   }),
+  incr: jest.fn(async (key) => {
+    const next = Number(mockRedisStore.get(key) || 0) + 1;
+    mockRedisStore.set(key, String(next));
+    return next;
+  }),
   scan: jest.fn(async (_cursor, _matchFlag, pattern) => {
     const prefix = pattern.replace(/\*$/, '');
     const matched = Array.from(mockRedisStore.keys()).filter((k) => k.startsWith(prefix));
@@ -374,6 +379,9 @@ const mockPrisma = {
     }),
   },
   userSkill: {
+    findMany: jest.fn(async ({ where }) => dbUserSkills.filter(
+      (us) => (!where?.userId || us.userId === where.userId) && (!where?.kind || us.kind === where.kind),
+    )),
     deleteMany: jest.fn(async ({ where }) => {
       dbUserSkills = dbUserSkills.filter((us) => !(us.userId === where.userId && us.kind === where.kind));
       return { count: 1 };
@@ -478,6 +486,10 @@ jest.mock('../src/config/prisma', () => ({
 }));
 
 const matchingEngine = require('../src/services/matchingEngine');
+const {
+  MATCH_FEED_EPOCH_KEY,
+  invalidateMatchingFeeds,
+} = require('../src/services/matchingCache');
 const matchRoutes = require('../src/routes/match');
 const userRoutes = require('../src/routes/user');
 const { globalErrorHandler } = require('../src/middleware/errorHandler');
@@ -511,11 +523,14 @@ describe('Peer Matching Engine, Cache Invalidation, Filter Sync & Match Request 
     expect(result[0].sharedSkills).toEqual(['DSA']);
     expect(mockQueryRaw).toHaveBeenCalledTimes(1);
     expect(mockRedisClient.set).toHaveBeenCalledWith(
-      expect.stringContaining(`match-feed:v1:${USER_A_CLERK}`),
+      expect.stringContaining(`match-feed:v1:${USER_A_ID}:0:`),
       expect.any(String),
       'EX',
       300,
     );
+    const cacheKey = mockRedisClient.set.mock.calls[0][0];
+    expect(cacheKey).not.toContain(USER_A_CLERK);
+    expect(cacheKey).not.toContain(String(dbUsers.get(USER_A_ID).updatedAt.getTime()));
   });
 
   it('matches case-insensitively across "dsa" and "DSA" and normalizes skills on user creation/update', async () => {
@@ -581,7 +596,11 @@ describe('Peer Matching Engine, Cache Invalidation, Filter Sync & Match Request 
       });
 
     expect(syncRes.status).toBe(200);
-    expect(mockRedisStore.size).toBe(0);
+    expect(mockRedisClient.incr).toHaveBeenCalledWith(MATCH_FEED_EPOCH_KEY);
+    expect(mockRedisStore.get(MATCH_FEED_EPOCH_KEY)).toBe('1');
+    expect(mockRedisClient.scan).not.toHaveBeenCalled();
+    expect(mockRedisClient.keys).not.toHaveBeenCalled();
+    expect(mockRedisClient.del).not.toHaveBeenCalledWith(expect.stringContaining('match-feed:v1'));
 
     // Immediately re-query User A's matches -> sees User C right away without waiting 300s
     const refreshedMatches = await matchingEngine.findMatches(USER_A_CLERK);
@@ -810,5 +829,76 @@ describe('Peer Matching Engine, Cache Invalidation, Filter Sync & Match Request 
 
     const unmatched = await matchingEngine.findMatches(USER_A_CLERK, { skillFilter: 'rust' });
     expect(unmatched).toEqual([]);
+  });
+
+  it('keeps cached match feeds warm across streak/mindTokens/updatedAt changes and non-matching profile edits', async () => {
+    const initial = await matchingEngine.findMatches(USER_A_CLERK);
+    expect(initial.map((m) => m.tutor.uid)).toEqual([USER_B_CLERK]);
+    expect(mockQueryRaw).toHaveBeenCalledTimes(1);
+
+    // Simulate streak increment & mindTokens update bumping user.updatedAt
+    const userA = dbUsers.get(USER_A_ID);
+    dbUsers.set(USER_A_ID, {
+      ...userA,
+      currentStreak: 12,
+      mindTokens: 250,
+      updatedAt: new Date('2026-12-31T12:00:00Z'),
+    });
+
+    const afterStreakUpdate = await matchingEngine.findMatches(USER_A_CLERK);
+    expect(afterStreakUpdate.map((m) => m.tutor.uid)).toEqual([USER_B_CLERK]);
+    expect(mockQueryRaw).toHaveBeenCalledTimes(1);
+    expect(mockRedisClient.incr).not.toHaveBeenCalled();
+
+    // Update non-matching profile fields and unchanged matching fields via PUT /api/user/profile
+    const noopRes = await request(app)
+      .put('/api/user/profile')
+      .send({
+        bannerUrl: 'https://example.com/banner.png',
+        gender: 'non-binary',
+        year: '2',
+        learns: ['dsa'],
+      });
+    expect(noopRes.status).toBe(200);
+    expect(mockRedisClient.incr).not.toHaveBeenCalled();
+
+    const afterNoopProfileUpdate = await matchingEngine.findMatches(USER_A_CLERK);
+    expect(afterNoopProfileUpdate.map((m) => m.tutor.uid)).toEqual([USER_B_CLERK]);
+    expect(mockQueryRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates cached feeds in O(1) via Redis epoch INCR on matching field changes without SCAN/KEYS/DEL', async () => {
+    await matchingEngine.findMatches(USER_A_CLERK);
+    expect(mockQueryRaw).toHaveBeenCalledTimes(1);
+    expect(mockRedisStore.get(MATCH_FEED_EPOCH_KEY)).toBeUndefined();
+
+    // Changing a matching-relevant field (year) bumps the epoch in O(1)
+    const updateYearRes = await request(app)
+      .put('/api/user/profile')
+      .send({ year: '4' });
+    expect(updateYearRes.status).toBe(200);
+    expect(mockRedisClient.incr).toHaveBeenCalledTimes(1);
+    expect(mockRedisClient.incr).toHaveBeenCalledWith(MATCH_FEED_EPOCH_KEY);
+    expect(mockRedisStore.get(MATCH_FEED_EPOCH_KEY)).toBe('1');
+    expect(mockRedisClient.scan).not.toHaveBeenCalled();
+    expect(mockRedisClient.keys).not.toHaveBeenCalled();
+    expect(mockRedisClient.del).not.toHaveBeenCalledWith(expect.stringContaining('match-feed:v1'));
+
+    await matchingEngine.findMatches(USER_A_CLERK);
+    expect(mockQueryRaw).toHaveBeenCalledTimes(2);
+    expect(mockRedisClient.set).toHaveBeenLastCalledWith(
+      expect.stringContaining(`match-feed:v1:${USER_A_ID}:1:`),
+      expect.any(String),
+      'EX',
+      300,
+    );
+
+    // Direct invalidation with Prisma UUID also uses O(1) INCR instead of SCAN/KEYS/DEL
+    mockRedisClient.del.mockClear();
+    await invalidateMatchingFeeds(USER_A_ID);
+    expect(mockRedisStore.get(MATCH_FEED_EPOCH_KEY)).toBe('2');
+    expect(mockRedisClient.scan).not.toHaveBeenCalled();
+    expect(mockRedisClient.keys).not.toHaveBeenCalled();
+    expect(mockRedisClient.del).not.toHaveBeenCalled();
   });
 });
