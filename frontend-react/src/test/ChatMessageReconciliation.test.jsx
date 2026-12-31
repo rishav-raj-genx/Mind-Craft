@@ -514,4 +514,185 @@ describe('ChatMessageReconciliation & Real-Time Socket Context', () => {
     expect(await screen.findByText('Sent while offline')).toBeInTheDocument();
     expect(screen.getAllByText('Before disconnect')).toHaveLength(1);
   });
+
+  it('updates threads, unreadCounts, and toastMessage on global_new_message outside active thread and dedupes duplicates', async () => {
+    let notifState;
+    const Probe = () => {
+      notifState = useNotifications();
+      return null;
+    };
+
+    chatService.getThreads.mockResolvedValue({
+      data: [
+        {
+          matchId: 'thread-top',
+          partner: { uid: 'u-top', name: 'Top Partner' },
+          lastMessage: 'Latest',
+          lastMessageTime: 2000,
+          lastMessageSender: 'u-top',
+          unread: false,
+        },
+        {
+          matchId: 'thread-old',
+          partner: { uid: PARTNER.uid, name: PARTNER.name },
+          lastMessage: 'Older',
+          lastMessageTime: 1000,
+          lastMessageSender: PARTNER.uid,
+          unread: false,
+        },
+      ],
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/chat']}>
+        <NotificationProvider>
+          <Probe />
+        </NotificationProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(mockSocketHandlers.global_new_message).toBeDefined();
+      expect(notifState.threads).toHaveLength(2);
+    });
+
+    act(() => {
+      mockSocketHandlers.global_new_message({
+        type: 'global_new_message',
+        matchId: 'thread-old',
+        messageId: 'gnm-msg-1',
+        senderUid: PARTNER.uid,
+        senderName: PARTNER.name,
+        text: 'New ping from partner',
+        timestamp: 5000,
+      });
+    });
+
+    expect(notifState.threads[0].matchId).toBe('thread-old');
+    expect(notifState.threads[0].lastMessage).toBe('New ping from partner');
+    expect(notifState.threads[0].lastMessageTime).toBe(5000);
+    expect(notifState.threads[0].unread).toBe(true);
+    expect(notifState.unreadCounts['thread-old']).toBe(1);
+    expect(notifState.toastMessage?.text).toBe('New ping from partner');
+    expect(notifState.toastMessage?.senderName).toBe(PARTNER.name);
+
+    // Duplicate delivery across user:<id>/user:<clerkUserId> rooms or chat:message must not double-count.
+    act(() => {
+      mockSocketHandlers.global_new_message({
+        type: 'global_new_message',
+        matchId: 'thread-old',
+        messageId: 'gnm-msg-1',
+        senderUid: PARTNER.uid,
+        senderName: PARTNER.name,
+        text: 'New ping from partner',
+        timestamp: 5000,
+      });
+      mockSocketHandlers['chat:message']({
+        messageId: 'gnm-msg-1',
+        threadId: 'thread-old',
+        senderUid: PARTNER.uid,
+        senderName: PARTNER.name,
+        text: 'New ping from partner',
+        createdAt: new Date(5000).toISOString(),
+      });
+    });
+
+    expect(notifState.unreadCounts['thread-old']).toBe(1);
+    expect(notifState.notifications).toHaveLength(1);
+  });
+
+  it('inserts an unknown thread automatically when global_new_message or chat:message arrives', async () => {
+    let notifState;
+    const Probe = () => {
+      notifState = useNotifications();
+      return null;
+    };
+
+    chatService.getThreads.mockResolvedValue({ data: [] });
+    chatService.getThreadDetail.mockResolvedValue({
+      data: { partner: { uid: PARTNER.uid, name: 'Hydrated Partner', photoUrl: 'https://example.com/p.png' } },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/forum']}>
+        <NotificationProvider>
+          <Probe />
+        </NotificationProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(mockSocketHandlers.global_new_message).toBeDefined();
+    });
+
+    act(() => {
+      mockSocketHandlers.global_new_message({
+        type: 'global_new_message',
+        matchId: 'thread-brand-new',
+        messageId: 'gnm-new-1',
+        senderUid: PARTNER.uid,
+        senderName: 'New Sender',
+        text: 'First message ever',
+        timestamp: 9000,
+      });
+    });
+
+    expect(notifState.threads).toHaveLength(1);
+    expect(notifState.threads[0].matchId).toBe('thread-brand-new');
+    expect(notifState.threads[0].lastMessage).toBe('First message ever');
+    expect(notifState.threads[0].unread).toBe(true);
+    expect(notifState.unreadCounts['thread-brand-new']).toBe(1);
+
+    await waitFor(() => {
+      expect(notifState.threads[0].partner?.name).toBe('Hydrated Partner');
+    });
+  });
+
+  it('does not increment unreadCounts or show toast for global_new_message matching active /chat/:matchId with query/slash', async () => {
+    let notifState;
+    const Probe = () => {
+      notifState = useNotifications();
+      return null;
+    };
+
+    chatService.getThreads.mockResolvedValue({
+      data: [{
+        matchId: 'thread-1',
+        partner: PARTNER,
+        lastMessage: 'Old',
+        lastMessageTime: 1000,
+        lastMessageSender: PARTNER.uid,
+        unread: false,
+      }],
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/chat/thread-1/?tab=messages']}>
+        <NotificationProvider>
+          <Probe />
+        </NotificationProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(mockSocketHandlers.global_new_message).toBeDefined();
+      expect(notifState.threads).toHaveLength(1);
+    });
+
+    act(() => {
+      mockSocketHandlers.global_new_message({
+        type: 'global_new_message',
+        matchId: 'thread-1',
+        messageId: 'gnm-active-1',
+        senderUid: PARTNER.uid,
+        senderName: PARTNER.name,
+        text: 'While reading thread',
+        timestamp: 3000,
+      });
+    });
+
+    expect(notifState.threads[0].lastMessage).toBe('While reading thread');
+    expect(notifState.unreadCounts['thread-1']).toBeUndefined();
+    expect(notifState.toastMessage).toBeNull();
+  });
 });

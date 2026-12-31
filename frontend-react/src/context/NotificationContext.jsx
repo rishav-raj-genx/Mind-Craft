@@ -21,9 +21,64 @@ const CATEGORIES = {
 };
 
 const CHAT_ACK_TIMEOUT_MS = 5000;
+const MAX_PROCESSED_MESSAGE_IDS = 200;
 
 const sortThreadsByTimestamp = (threads) =>
   [...threads].sort((a, b) => (b.lastMessageTime || 0) - (a.lastMessageTime || 0));
+
+const getActiveChatMatchId = (pathname) => {
+  if (typeof pathname !== 'string') return '';
+  const cleanPath = pathname.split(/[?#]/)[0].replace(/\/+$/, '');
+  const match = cleanPath.match(/^\/chat\/([^/]+)$/);
+  return match ? match[1] : '';
+};
+
+const rememberMessageId = (seenSet, messageId) => {
+  if (!messageId) return false;
+  if (seenSet.has(messageId)) return true;
+  seenSet.add(messageId);
+  if (seenSet.size > MAX_PROCESSED_MESSAGE_IDS) {
+    const oldest = seenSet.values().next().value;
+    seenSet.delete(oldest);
+  }
+  return false;
+};
+
+const toTimestamp = (rawTimestamp) => {
+  const parsed = rawTimestamp != null ? new Date(rawTimestamp).getTime() : Date.now();
+  return Number.isNaN(parsed) ? Date.now() : parsed;
+};
+
+const upsertThreadPreview = (prev, { matchId, text, timestamp, senderUid, senderName, isSelf }) => {
+  if (!matchId) return prev;
+  const existingIdx = prev.findIndex((t) => t.matchId === matchId);
+  const updated = [...prev];
+  if (existingIdx !== -1) {
+    const thread = updated.splice(existingIdx, 1)[0];
+    updated.unshift({
+      ...thread,
+      lastMessage: text,
+      lastMessageTime: timestamp,
+      lastMessageSender: senderUid,
+      unread: !isSelf,
+    });
+    return updated;
+  }
+
+  updated.unshift({
+    matchId,
+    partner: {
+      uid: !isSelf ? senderUid : undefined,
+      name: !isSelf ? (senderName || 'Study Partner') : 'Study Partner',
+      photoUrl: '',
+    },
+    lastMessage: text,
+    lastMessageTime: timestamp,
+    lastMessageSender: senderUid,
+    unread: !isSelf,
+  });
+  return updated;
+};
 
 const joinThreadWithAck = (socket, matchId, isCurrent, onJoined, retriesLeft = 1) => {
   if (!socket?.connected || !isCurrent()) return;
@@ -80,6 +135,9 @@ export const NotificationProvider = ({ children }) => {
   const pathRef = useRef(location.pathname);
   const getTokenRef = useRef(getToken);
   const fetchInitialDataRef = useRef(null);
+  const threadsRef = useRef([]);
+  const processedMessageIdsRef = useRef(new Set());
+  const toastTimerRef = useRef(null);
 
   useEffect(() => {
     getTokenRef.current = getToken;
@@ -88,6 +146,10 @@ export const NotificationProvider = ({ children }) => {
   useEffect(() => {
     pathRef.current = location.pathname;
   }, [location.pathname]);
+
+  useEffect(() => {
+    threadsRef.current = threads;
+  }, [threads]);
 
   const activeThreads = shouldConnect ? threads : [];
   const activeUnreadCounts = useMemo(
@@ -170,6 +232,7 @@ export const NotificationProvider = ({ children }) => {
         socketRef.current = null;
       }
       chatListeners.current.clear();
+      processedMessageIdsRef.current.clear();
       return;
     }
 
@@ -314,12 +377,101 @@ export const NotificationProvider = ({ children }) => {
       }, backoffMs);
     });
 
+    const showToast = (toast) => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+      }
+      setToastMessage(toast);
+      toastTimerRef.current = setTimeout(() => {
+        toastTimerRef.current = null;
+        if (isMounted) setToastMessage(null);
+      }, 4000);
+    };
+
+    const applyIncomingMessage = ({
+      matchId,
+      messageId,
+      senderUid,
+      senderId,
+      senderName,
+      text,
+      timestamp,
+      route,
+      notifId,
+      notifTitle,
+      notifMessage,
+    }) => {
+      const resolvedSenderUid = senderUid || senderId;
+      const isSelf = Boolean(
+        (resolvedSenderUid && resolvedSenderUid === currentUser.uid) ||
+        (senderId && senderId === currentUser.uid),
+      );
+      const isDuplicate = rememberMessageId(processedMessageIdsRef.current, messageId);
+      if (isDuplicate) return;
+
+      if (matchId) {
+        const wasKnown = threadsRef.current.some((t) => t.matchId === matchId);
+        setThreads((prev) =>
+          upsertThreadPreview(prev, {
+            matchId,
+            text,
+            timestamp,
+            senderUid: resolvedSenderUid,
+            senderName,
+            isSelf,
+          }),
+        );
+
+        if (!wasKnown && !isSelf && typeof chatService.getThreadDetail === 'function') {
+          Promise.resolve(chatService.getThreadDetail(matchId))
+            .then((detail) => {
+              if (!isMounted || !detail?.data?.partner) return;
+              setThreads((prev) => prev.map((t) => (
+                t.matchId === matchId
+                  ? { ...t, partner: { ...t.partner, ...detail.data.partner } }
+                  : t
+              )));
+            })
+            .catch(() => {});
+        }
+      }
+
+      const currentMatchId = getActiveChatMatchId(pathRef.current);
+      if (!isSelf && (!matchId || currentMatchId !== matchId)) {
+        if (matchId) {
+          setUnreadCounts((prev) => ({
+            ...prev,
+            [matchId]: (prev[matchId] || 0) + 1,
+          }));
+        }
+
+        showToast({
+          senderName: senderName || 'Study Partner',
+          text,
+          matchId,
+          route: route || (matchId ? `/chat/${matchId}` : '/notifications'),
+          timestamp: Date.now(),
+        });
+
+        pushNotification({
+          id: notifId,
+          category: CATEGORIES.MESSAGE,
+          title: notifTitle,
+          message: notifMessage,
+          timestamp,
+          read: false,
+          route: route || (matchId ? `/chat/${matchId}` : '/notifications'),
+          matchId,
+        });
+      }
+    };
+
     socket.on('chat:message', (message) => {
       if (!isMounted) return;
       const matchId = message.threadId;
-      const resolvedSenderUid = message.senderUid || message.senderId;
+      const timestamp = toTimestamp(message.createdAt);
 
-      // Update listeners
+      // Forward to active thread listener before dedupe so Chat.jsx still reconciles.
       const listener = chatListeners.current.get(matchId);
       if (listener) {
         listener({
@@ -334,58 +486,23 @@ export const NotificationProvider = ({ children }) => {
           messageType: message.messageType || 'TEXT',
           sessionId: message.sessionId || null,
           metadata: message.metadata || null,
-          timestamp: new Date(message.createdAt).getTime(),
+          timestamp,
         });
       }
 
-      const isSelf =
-        resolvedSenderUid === currentUser.uid || message.senderId === currentUser.uid;
-
-      // Update thread in list
-      setThreads((prev) => {
-        const existingIdx = prev.findIndex((t) => t.matchId === matchId);
-        const updated = [...prev];
-        if (existingIdx !== -1) {
-          const thread = updated.splice(existingIdx, 1)[0];
-          updated.unshift({
-            ...thread,
-            lastMessage: message.text,
-            lastMessageTime: new Date(message.createdAt).getTime(),
-            lastMessageSender: resolvedSenderUid,
-            unread: !isSelf,
-          });
-        }
-        return updated;
+      applyIncomingMessage({
+        matchId,
+        messageId: message.messageId,
+        senderUid: message.senderUid,
+        senderId: message.senderId,
+        senderName: message.senderName,
+        text: message.text,
+        timestamp,
+        route: matchId ? `/chat/${matchId}` : '/notifications',
+        notifId: `msg-${matchId}-${message.messageId || Date.now()}`,
+        notifTitle: 'New Message',
+        notifMessage: `New message from ${message.senderName || 'Study Partner'}`,
       });
-
-      // Update unread count if not viewing this thread
-      const currentMatchId = pathRef.current.split('/chat/')[1];
-      if (!isSelf && currentMatchId !== matchId) {
-        setUnreadCounts((prev) => ({
-          ...prev,
-          [matchId]: (prev[matchId] || 0) + 1,
-        }));
-
-        setToastMessage({
-          senderName: message.senderName || 'Study Partner',
-          text: message.text,
-          matchId,
-          route: `/chat/${matchId}`,
-          timestamp: Date.now(),
-        });
-        setTimeout(() => setToastMessage(null), 4000);
-
-        pushNotification({
-          id: `msg-${matchId}-${message.messageId || Date.now()}`,
-          category: CATEGORIES.MESSAGE,
-          title: 'New Message',
-          message: `New message from ${message.senderName || 'Study Partner'}`,
-          timestamp: new Date(message.createdAt).getTime(),
-          read: false,
-          route: `/chat/${matchId}`,
-          matchId,
-        });
-      }
     });
 
     socket.on('chat:typing', (data) => {
@@ -513,15 +630,28 @@ export const NotificationProvider = ({ children }) => {
     });
 
     socket.on('global_new_message', (data) => {
-      pushNotification({
-        id: `gnm-${data.id || Date.now()}`,
-        category: CATEGORIES.MESSAGE,
-        title: data.notification?.title || 'New Message',
-        message: data.notification?.body || data.text || 'You have an update.',
-        timestamp: data.timestamp || Date.now(),
-        read: false,
-        route: data.data?.route || (data.matchId ? `/chat/${data.matchId}` : '/notifications'),
-        matchId: data.matchId,
+      if (!isMounted || !data) return;
+      const matchId = data.matchId || data.threadId;
+      const messageId = data.messageId || data.id;
+      const senderName = data.senderName || data.notification?.title || 'Study Partner';
+      const text = data.text || data.notification?.body || 'You have an update.';
+      const timestamp = toTimestamp(data.timestamp || data.createdAt);
+      const route = data.data?.route || (matchId ? `/chat/${matchId}` : '/notifications');
+
+      applyIncomingMessage({
+        matchId,
+        messageId,
+        senderUid: data.senderUid,
+        senderId: data.senderId,
+        senderName,
+        text,
+        timestamp,
+        route,
+        notifId: matchId
+          ? `msg-${matchId}-${messageId || Date.now()}`
+          : `gnm-${messageId || Date.now()}`,
+        notifTitle: data.notification?.title || 'New Message',
+        notifMessage: data.notification?.body || data.text || `New message from ${senderName}`,
       });
     });
 
@@ -642,6 +772,10 @@ export const NotificationProvider = ({ children }) => {
       isMounted = false;
       if (authRetryTimer) {
         clearTimeout(authRetryTimer);
+      }
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
       }
       socket.off?.('error', handleSocketError);
       socket.disconnect();
