@@ -2,10 +2,26 @@ import { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { sessionService } from '../services/sessionService';
-import { ArrowLeft, Calendar, Clock, MapPin, Video, User, CheckCircle, XCircle, CalendarPlus, ExternalLink, Star } from 'lucide-react';
+import { ArrowLeft, Calendar, Clock, MapPin, Video, User, CheckCircle, XCircle, CalendarPlus, ExternalLink, Star, X } from 'lucide-react';
 import { motion } from 'framer-motion';
+import DatePicker from 'react-datepicker';
+import 'react-datepicker/dist/react-datepicker.css';
 import RatingModal from '../components/RatingModal';
 import { getSafeHttpsUrl } from '../utils/urlSafety';
+
+const getDefaultSessionStart = () =>
+  new Date(Math.ceil((Date.now() + 60 * 60 * 1000) / 900000) * 900000);
+
+const getInitialRescheduleDate = (session) => {
+  const ts = session?.scheduledAt ? Number(session.scheduledAt) : 0;
+  if (ts > Date.now()) {
+    return new Date(ts);
+  }
+  return getDefaultSessionStart();
+};
+
+const getApiErrorMessage = (err, fallback) =>
+  err?.response?.data?.error || err?.message || fallback;
 
 const timeAgo = (ts) => {
   if (!ts) return '';
@@ -65,9 +81,122 @@ const AddToCalendarBtn = ({ session }) => {
   );
 };
 
+// ─── Reschedule Modal ──────────────────────────────────────────────────────────
+const RescheduleModal = ({ session, onClose, onSubmit }) => {
+  const [scheduledAt, setScheduledAt] = useState(() => getInitialRescheduleDate(session));
+  const [duration, setDuration] = useState(() => Number(session?.duration) || 60);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  if (!session) return null;
+
+  const handleSave = async () => {
+    if (!scheduledAt || Number.isNaN(scheduledAt.getTime()) || scheduledAt.getTime() <= Date.now()) {
+      setError('Please pick a future date and time.');
+      return;
+    }
+    setError('');
+    setSaving(true);
+    try {
+      await onSubmit(session.sessionId, scheduledAt.getTime(), duration);
+      onClose();
+    } catch (err) {
+      setError(getApiErrorMessage(err, 'Failed to reschedule session.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="reschedule-modal-title"
+        className="bg-white dark:bg-[#1C1C2E] rounded-3xl p-6 max-w-sm w-full shadow-2xl border border-gray-200 dark:border-gray-800 relative"
+      >
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close reschedule modal"
+          className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 dark:hover:text-white transition-colors"
+        >
+          <X size={20} />
+        </button>
+        <h3 id="reschedule-modal-title" className="font-bold text-lg text-gray-900 dark:text-white mb-1">
+          Reschedule Session
+        </h3>
+        <p className="text-xs text-gray-500 dark:text-gray-400 mb-5">{session.skill}</p>
+
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-col relative z-[200]">
+            <label htmlFor="reschedule-datetime" className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
+              New Date &amp; Time
+            </label>
+            <DatePicker
+              id="reschedule-datetime"
+              selected={scheduledAt}
+              onChange={(date) => setScheduledAt(date)}
+              showTimeSelect
+              dateFormat="MMMM d, yyyy h:mm aa"
+              className="w-full bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl py-3 px-4 text-sm text-gray-900 dark:text-white focus:outline-none focus:border-[#7C3AED]"
+              minDate={new Date()}
+            />
+          </div>
+
+          <div>
+            <label htmlFor="reschedule-duration" className="block text-xs font-semibold text-gray-700 dark:text-gray-300 mb-1.5">
+              Duration (mins)
+            </label>
+            <select
+              id="reschedule-duration"
+              value={duration}
+              onChange={(e) => setDuration(Number(e.target.value))}
+              className="w-full bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl py-3 px-4 text-sm text-gray-900 dark:text-white focus:outline-none focus:border-[#7C3AED] appearance-none"
+            >
+              <option value={30}>30 mins</option>
+              <option value={60}>1 hour</option>
+              <option value={90}>1.5 hours</option>
+              <option value={120}>2 hours</option>
+            </select>
+          </div>
+
+          {error && (
+            <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+              {error}
+            </p>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={handleSave}
+          disabled={saving || !scheduledAt}
+          className="w-full mt-6 py-3 rounded-full text-sm font-semibold bg-[#7C3AED] text-white hover:bg-purple-600 transition disabled:opacity-60"
+        >
+          {saving ? 'Saving...' : 'Save New Time'}
+        </button>
+      </div>
+    </div>
+  );
+};
+
 // ─── Session Card ──────────────────────────────────────────────────────────────
-const SessionCard = ({ session: s, index, currentUserId, onRateClick, onReschedule }) => {
+const SessionCard = ({
+  session: s,
+  index,
+  currentUserId,
+  busyAction,
+  actionError,
+  onRateClick,
+  onReschedule,
+  onAccept,
+  onReject,
+  onCancel,
+  onComplete,
+}) => {
   const isTeacher = s.teacherUid === currentUserId;
+  const isBusy = Boolean(busyAction);
   const statusKey = (s.status || 'upcoming').toLowerCase();
   const isAcceptedSession = statusKey === 'upcoming' || statusKey === 'accepted';
   const meetLink = s.mode === 'Online' && isAcceptedSession && s.meetLink ? getSafeHttpsUrl(s.meetLink, '') : '';
@@ -163,16 +292,77 @@ const SessionCard = ({ session: s, index, currentUserId, onRateClick, onReschedu
         )
       )}
 
-      {/* Add to Calendar & Reschedule — for upcoming/pending sessions */}
+      {/* Lifecycle actions, Calendar & Reschedule — for upcoming/pending sessions */}
       {(statusKey === 'upcoming' || statusKey === 'pending') && (
-        <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-800 flex flex-wrap items-center justify-between gap-2">
-          <button
-            onClick={() => onReschedule(s)}
-            className="text-xs font-semibold text-gray-600 dark:text-gray-300 hover:text-[#7C3AED] dark:hover:text-purple-400 transition-colors"
-          >
-            Reschedule
-          </button>
-          {statusKey === 'upcoming' && <AddToCalendarBtn session={s} />}
+        <div className="mt-3 pt-3 border-t border-gray-100 dark:border-gray-800 flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {statusKey === 'pending' && isTeacher && (
+                <>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onAccept(s.sessionId)}
+                    className="px-3 py-1.5 rounded-full text-xs font-semibold bg-[#7C3AED] text-white hover:bg-purple-600 transition-colors disabled:opacity-60"
+                  >
+                    {busyAction === 'accept' ? 'Accepting...' : 'Accept'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onReject(s.sessionId)}
+                    className="px-3 py-1.5 rounded-full text-xs font-semibold border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors disabled:opacity-60"
+                  >
+                    {busyAction === 'reject' ? 'Declining...' : 'Decline'}
+                  </button>
+                </>
+              )}
+              {statusKey === 'pending' && !isTeacher && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => onCancel(s.sessionId)}
+                  className="px-3 py-1.5 rounded-full text-xs font-semibold border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors disabled:opacity-60"
+                >
+                  {busyAction === 'cancel' ? 'Cancelling...' : 'Cancel'}
+                </button>
+              )}
+              {statusKey === 'upcoming' && (
+                <>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onComplete(s.sessionId)}
+                    className="px-3 py-1.5 rounded-full text-xs font-semibold bg-green-600 text-white hover:bg-green-700 transition-colors disabled:opacity-60"
+                  >
+                    {busyAction === 'complete' ? 'Completing...' : 'Mark Complete'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onCancel(s.sessionId)}
+                    className="px-3 py-1.5 rounded-full text-xs font-semibold border border-red-200 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors disabled:opacity-60"
+                  >
+                    {busyAction === 'cancel' ? 'Cancelling...' : 'Cancel'}
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => onReschedule(s)}
+                className="text-xs font-semibold text-gray-600 dark:text-gray-300 hover:text-[#7C3AED] dark:hover:text-purple-400 transition-colors disabled:opacity-60 px-2 py-1"
+              >
+                Reschedule
+              </button>
+            </div>
+            {statusKey === 'upcoming' && <AddToCalendarBtn session={s} />}
+          </div>
+          {actionError && (
+            <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+              {actionError}
+            </p>
+          )}
         </div>
       )}
     </motion.div>
@@ -191,6 +381,9 @@ const SessionsDetail = () => {
 
   const [filter, setFilter] = useState(initialFilter);
   const [ratingSessionId, setRatingSessionId] = useState(null);
+  const [rescheduleSession, setRescheduleSession] = useState(null);
+  const [actionBusy, setActionBusy] = useState({});
+  const [actionError, setActionError] = useState({});
 
   useEffect(() => {
     if (currentUser?.uid) {
@@ -214,24 +407,88 @@ const SessionsDetail = () => {
     }
   };
 
-  const handleRescheduleSession = async (session) => {
-    const defaultIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 16);
-    const input = window.prompt('Enter new session date & time (YYYY-MM-DDTHH:mm):', defaultIso);
-    if (!input) return;
-    const parsed = new Date(input);
-    if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) {
-      alert('Please enter a valid future date and time.');
-      return;
-    }
+  const runSessionAction = async (sessionId, actionKey, requestFn, onSuccess, fallbackMessage) => {
+    setActionError((prev) => ({ ...prev, [sessionId]: '' }));
+    setActionBusy((prev) => ({ ...prev, [sessionId]: actionKey }));
     try {
-      const res = await sessionService.reschedule(session.sessionId, parsed.getTime());
-      const updated = res?.data;
-      setSessions((prev) =>
-        prev.map((item) => (item.sessionId === session.sessionId ? (updated || { ...item, scheduledAt: parsed.getTime() }) : item))
-      );
+      const res = await requestFn();
+      onSuccess(res);
     } catch (err) {
-      alert('Failed to reschedule session: ' + (err.response?.data?.error || err.message));
+      setActionError((prev) => ({
+        ...prev,
+        [sessionId]: getApiErrorMessage(err, fallbackMessage),
+      }));
+    } finally {
+      setActionBusy((prev) => ({ ...prev, [sessionId]: null }));
     }
+  };
+
+  const handleAcceptSession = (sessionId) =>
+    runSessionAction(
+      sessionId,
+      'accept',
+      () => sessionService.acceptSession(sessionId),
+      (res) => {
+        setSessions((prev) =>
+          prev.map((item) => (
+            item.sessionId === sessionId
+              ? { ...item, status: 'UPCOMING', meetLink: res?.meetLink || item.meetLink }
+              : item
+          )),
+        );
+      },
+      'Failed to accept session.',
+    );
+
+  const handleRejectSession = (sessionId) =>
+    runSessionAction(
+      sessionId,
+      'reject',
+      () => sessionService.rejectSession(sessionId),
+      () => {
+        setSessions((prev) =>
+          prev.map((item) => (item.sessionId === sessionId ? { ...item, status: 'REJECTED' } : item)),
+        );
+      },
+      'Failed to decline session.',
+    );
+
+  const handleCancelSession = (sessionId) =>
+    runSessionAction(
+      sessionId,
+      'cancel',
+      () => sessionService.cancel(sessionId),
+      () => {
+        setSessions((prev) =>
+          prev.map((item) => (item.sessionId === sessionId ? { ...item, status: 'CANCELLED' } : item)),
+        );
+      },
+      'Failed to cancel session.',
+    );
+
+  const handleCompleteSession = (sessionId) =>
+    runSessionAction(
+      sessionId,
+      'complete',
+      () => sessionService.complete(sessionId),
+      () => {
+        setSessions((prev) =>
+          prev.map((item) => (item.sessionId === sessionId ? { ...item, status: 'COMPLETED' } : item)),
+        );
+      },
+      'Failed to complete session.',
+    );
+
+  const handleRescheduleSubmit = async (sessionId, scheduledAt, duration) => {
+    const res = await sessionService.reschedule(sessionId, scheduledAt, duration);
+    const updated = res?.data;
+    setSessions((prev) =>
+      prev.map((item) => (
+        item.sessionId === sessionId
+          ? (updated || { ...item, scheduledAt, duration })
+          : item
+      )),
+    );
   };
 
   return (
@@ -245,7 +502,7 @@ const SessionsDetail = () => {
 
       {/* Filter tabs */}
       <div className="flex gap-2 overflow-x-auto hide-scrollbar">
-        {['all', 'upcoming', 'completed', 'cancelled'].map(f => (
+        {['all', 'pending', 'upcoming', 'completed', 'cancelled'].map(f => (
           <motion.button
             key={f}
             onClick={() => { setFilter(f); setLoading(true); }}
@@ -304,14 +561,29 @@ const SessionsDetail = () => {
                   session={s}
                   index={idx}
                   currentUserId={currentUser?.uid}
+                  busyAction={actionBusy[s.sessionId] || null}
+                  actionError={actionError[s.sessionId] || ''}
                   onRateClick={setRatingSessionId}
-                  onReschedule={handleRescheduleSession}
+                  onReschedule={setRescheduleSession}
+                  onAccept={handleAcceptSession}
+                  onReject={handleRejectSession}
+                  onCancel={handleCancelSession}
+                  onComplete={handleCompleteSession}
                 />
               ));
           })()
         )}
       </div>
-      
+
+      {rescheduleSession && (
+        <RescheduleModal
+          key={rescheduleSession.sessionId}
+          session={rescheduleSession}
+          onClose={() => setRescheduleSession(null)}
+          onSubmit={handleRescheduleSubmit}
+        />
+      )}
+
       <RatingModal
         isOpen={!!ratingSessionId}
         onClose={() => setRatingSessionId(null)}
