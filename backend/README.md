@@ -12,7 +12,7 @@ Production backend service for Mindcraft, built with Node.js 20+, Express, Postg
 - **Database:** PostgreSQL accessed exclusively through Prisma ORM
 - **Cache & Real-Time Adapter:** Redis 7+ via `ioredis` and `@socket.io/redis-adapter`
 - **Background Queues:** BullMQ for worker scheduling and async persistence
-- **AI Integrations:** Sarvam AI (Speech-to-Text and bilingual study hints with retry/fallback)
+- **AI Integrations:** Google Gemini API (`@google/genai`, bilingual study hints with retry-only-on-429/5xx and deterministic fallback)
 
 ---
 
@@ -74,7 +74,7 @@ The database layer is managed by Prisma (`prisma/schema.prisma`) with the follow
 
 ### Doubt Forum
 - `GET /api/doubts`: List forum questions (filter by `status`, `tag`, `search`).
-- `POST /api/doubts`: Create a new doubt (triggers Sarvam AI study hint generation).
+- `POST /api/doubts`: Create a new doubt (triggers async Gemini AI study hint generation).
 - `GET /api/doubts/:id`: Get doubt details with answers and votes.
 - `POST /api/doubts/:id/answers`: Post an answer to a doubt.
 - `POST /api/doubts/:id/vote`: Upvote/downvote a doubt.
@@ -86,8 +86,8 @@ The database layer is managed by Prisma (`prisma/schema.prisma`) with the follow
 - `GET /api/gamification/tokens/:uid`: Get Mind Token balance and transaction ledger.
 - `GET /api/gamification/leaderboard`: Get global and college leaderboards.
 
-### Voice Search
-- `POST /api/voice-search`: Convert uploaded audio to text via Sarvam Speech-to-Text and return search matches.
+### Match Intent (Text-Only)
+- `POST /api/match/intent`: Parse a client-side voice transcript (`{ transcript }`) via `intentParser` and return matching peers. (Speech-to-text runs entirely in the browser via TinyASR WASM.)
 
 ---
 

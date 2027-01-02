@@ -8,7 +8,6 @@ const getProviderStatus = (error) => {
 
 const isTimeoutCode = (error) => (
   error?.code === 'PROVIDER_TIMEOUT'
-  || error?.code === 'SARVAM_TIMEOUT'
   || error?.code === 'ECONNABORTED'
   || error?.code === 'ETIMEDOUT'
   || error?.name === 'AbortError'

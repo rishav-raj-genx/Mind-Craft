@@ -62,7 +62,8 @@ VITE_API_BASE_URL=https://your-render-backend.onrender.com
 - Find Mate graph/matching experience.
 - Real-time chat and unread indicators.
 - Doubt forum with:
-  - Sarvam AI Assist hints,
+  - Gemini AI Assist hints,
+  - on-device TinyASR (WASM) voice dictation with Web Speech API fallback,
   - compressed screenshot/image uploads,
   - image thumbnails,
   - circular full-screen slideshow.

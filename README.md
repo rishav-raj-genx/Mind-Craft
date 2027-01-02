@@ -51,7 +51,7 @@ Mindcraft is a full-stack peer-learning and tutoring platform designed for colle
 | **ORM & Database** | Prisma ORM, PostgreSQL | Strongly-typed relational schema, complex joins, atomic transactions |
 | **Real-Time WebSockets**| Socket.io, `@socket.io/redis-adapter` | Scalable multi-room chat, typing indicators, live presence, instant push |
 | **Background Queues** | BullMQ, Redis 7+ | Asynchronous message persistence, weekly streak audits, badge awarding |
-| **AI Integration** | Sarvam AI (`SARVAM_STT_URL`, `SARVAM_CHAT_URL`) | Speech-to-text voice search and bilingual study hints |
+| **AI & Voice** | Google Gemini API (`GEMINI_API_KEY`) + TinyASR (WASM) | Async bilingual study hints via Gemini Flash-Lite; on-device speech-to-text in a Web Worker with Web Speech API fallback |
 
 ---
 
@@ -84,10 +84,10 @@ Mindcraft is a full-stack peer-learning and tutoring platform designed for colle
    - Automated Daily Streak tracking with freeze shields.
    - Automated BullMQ scheduler and worker (`scheduler:weekly-audit`) auditing weekly study activity and awarding Weekly Warrior badges idempotently.
 
-6. **Doubt Forum & Sarvam AI:**
+6. **Doubt Forum, Gemini AI & On-Device Voice:**
    - Community Q&A forum with upvoting, verified solutions, and tag filtering.
-   - Automatic bilingual study hints powered by Sarvam AI (`sarvam-30b`) with exponential backoff retry and graceful fallback.
-   - Voice-powered search using Sarvam Speech-to-Text (`sarvam-audio`).
+   - Automatic bilingual study hints powered by Google Gemini API (`gemini-3.5-flash-lite`) with retry-only-on-429/5xx, timeout, and deterministic bilingual fallback.
+   - Client-side speech-to-text via TinyASR (Apache-2.0, browser WebAssembly SIMD128) with lazy-loaded Hugging Face model packs cached in Cache Storage and Web Speech API fallback.
 
 ---
 
@@ -97,10 +97,10 @@ Mindcraft is a full-stack peer-learning and tutoring platform designed for colle
 ├── backend/                     # Express REST API, Prisma schema, BullMQ workers, tests
 │   ├── prisma/                  # schema.prisma, migrations
 │   ├── src/
-│   │   ├── config/              # Prisma, Clerk, Redis, Sarvam clients
+│   │   ├── config/              # Prisma, Clerk, Redis clients
 │   │   ├── middleware/          # Clerk auth, Socket.io auth
 │   │   ├── routes/              # Auth, User, Match, Chat, Session, Doubt, Gamification
-│   │   ├── services/            # Matching, Chat, SessionRouter, Tokens, Badges, Sarvam
+│   │   ├── services/            # Matching, Chat, SessionRouter, Tokens, Badges, AI Hints (Gemini)
 │   │   └── workers/             # Chat persistence worker, Weekly Warrior audit worker
 │   └── tests/                   # Jest/Supertest suite
 ├── frontend-react/              # React 19 Vite application, TanStack Query, tests

@@ -1,7 +1,7 @@
 /**
  * intentParser.js — Vernacular Intent & Skill Extraction Engine
  *
- * Parses transcribed text (from Sarvam AI) to extract the subject or
+ * Parses transcribed text (from client-side TinyASR WASM / Web Speech API) to extract the subject or
  * skill the user is searching for. Uses fuzzy matching against the
  * predefined SKILLS_LIST to handle transliteration variations, regional
  * spellings, and code-mixed speech (e.g. "Hinglish").
@@ -81,7 +81,7 @@ const VERNACULAR_MAP = {
  *   2. SKILLS_LIST substring match (case-insensitive)
  *   3. Fuzzy token-level Levenshtein matching
  *
- * @param {string} transcript — Transcribed text from Sarvam AI
+ * @param {string} transcript — Transcribed text from client-side voice input
  * @returns {{ skill: string | null, confidence: number, method: string }}
  */
 function extractSkillIntent(transcript) {

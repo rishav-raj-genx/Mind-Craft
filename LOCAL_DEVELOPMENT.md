@@ -7,7 +7,7 @@
 - PostgreSQL 14+ (local install, Docker, or hosted instance such as Neon/Supabase)
 - Redis 7+ (local install, Docker, or Upstash)
 - Clerk Application Account (Publishable Key, Secret Key, and Webhook Signing Secret)
-- Sarvam AI API Key (for speech-to-text and bilingual study hints)
+- Google Gemini API Key (optional for local dev — free tier from https://aistudio.google.com/apikey; deterministic fallback hints work offline)
 
 ---
 
@@ -39,7 +39,7 @@ Populate the required keys in `backend/.env`:
 | `CLERK_SECRET_KEY` | Clerk Backend Secret Key (`sk_test_...`) | Clerk Dashboard → API Keys |
 | `CLERK_WEBHOOK_SIGNING_SECRET` | Signing secret for Clerk webhooks (`whsec_...`) | Clerk Dashboard → Webhooks |
 | `REDIS_URL` | Redis connection URL (`redis://localhost:6379`) | Local Redis or Upstash |
-| `SARVAM_API_KEY` | Sarvam AI API Key | Sarvam Dashboard |
+| `GEMINI_API_KEY` | Google Gemini API Key (`AQ.` / `AIza...`) | Google AI Studio (`aistudio.google.com/apikey`) |
 
 ### Frontend (`frontend-react/.env.local`)
 
@@ -140,7 +140,7 @@ Open `http://localhost:5173` in your browser.
 Run all unit and integration tests:
 
 ```bash
-# Backend Jest/Supertest Suite (SessionRouter, Clerk Webhook, Matching Engine, Sarvam AI)
+# Backend Jest/Supertest Suite (SessionRouter, Clerk Webhook, Matching Engine, Gemini AI Hints)
 cd backend && pnpm test
 
 # Frontend Vitest Suite (Hooks, Protected State, Components)

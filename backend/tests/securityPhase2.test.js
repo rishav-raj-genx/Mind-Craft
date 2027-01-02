@@ -19,12 +19,6 @@ jest.mock('../src/services/aiHintService', () => ({
   generateStudyHint: jest.fn().mockResolvedValue({ hint: 'Study hint' }),
 }));
 
-jest.mock('../src/services/sarvamAI', () => ({
-  transcribeAudio: jest.fn().mockResolvedValue({ transcript: 'algorithms' }),
-  generateStudyHint: jest.fn().mockResolvedValue({ hint: 'Study hint' }),
-  SUPPORTED_LANGUAGES: { 'en-IN': 'English (India)' },
-}));
-
 jest.mock('../src/services/matchingEngine', () => {
   const actual = jest.requireActual('../src/services/matchingEngine');
   return {
@@ -116,8 +110,6 @@ const matchRoutes = require('../src/routes/match');
 const chatRoutes = require('../src/routes/chat');
 const doubtRoutes = require('../src/routes/doubt');
 const userRoutes = require('../src/routes/user');
-const voiceSearchRoutes = require('../src/routes/voiceSearch');
-const { transcribeAudio } = require('../src/services/sarvamAI');
 const { generateIcsCalendar } = require('../src/services/calendarExport');
 const { findMatches } = require('../src/services/matchingEngine');
 const { getPagination } = require('../src/utils/pagination');
@@ -137,7 +129,6 @@ describe('Phase 2 Security Audit: Injection, IDOR, XSS, SSRF & Uploads', () => {
     app.use('/api/chat', chatRoutes);
     app.use('/api/doubt', doubtRoutes);
     app.use('/api/user', userRoutes);
-    app.use('/api/voice-search', voiceSearchRoutes);
     app.use(globalErrorHandler);
   });
 
@@ -312,49 +303,25 @@ describe('Phase 2 Security Audit: Injection, IDOR, XSS, SSRF & Uploads', () => {
       }
     });
 
-    it('rejects HTML/SVG/PNG/EXE payloads disguised as audio/webm and sanitizes filenames in /api/voice-search', async () => {
-      const svgRes = await request(app)
+    it('validates JSON transcripts strictly on POST /api/match/intent and removes legacy /api/voice-search', async () => {
+      const legacyRes = await request(app)
         .post('/api/voice-search')
         .set('Authorization', 'Bearer tok')
-        .field('languageCode', 'en-IN')
-        .attach('audio', Buffer.from('<svg onload=alert(1)>'), {
-          filename: '../../evil.webm',
-          contentType: 'audio/webm',
-        });
-      expect(svgRes.status).toBe(415);
+        .send({});
+      expect(legacyRes.status).toBe(404);
 
-      const pngMagic = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-      const pngRes = await request(app)
-        .post('/api/voice-search')
+      const badRes = await request(app)
+        .post('/api/match/intent')
         .set('Authorization', 'Bearer tok')
-        .field('languageCode', 'en-IN')
-        .attach('audio', pngMagic, {
-          filename: 'fake.wav',
-          contentType: 'audio/wav',
-        });
-      expect(pngRes.status).toBe(415);
+        .send({ transcript: 12345 });
+      expect(badRes.status).toBe(400);
 
-      const validWav = Buffer.concat([
-        Buffer.from('RIFF'),
-        Buffer.from([0x24, 0x00, 0x00, 0x00]),
-        Buffer.from('WAVE'),
-        Buffer.from([0x00, 0x01, 0x02, 0x03]),
-      ]);
       const okRes = await request(app)
-        .post('/api/voice-search')
+        .post('/api/match/intent')
         .set('Authorization', 'Bearer tok')
-        .field('languageCode', 'en-IN')
-        .attach('audio', validWav, {
-          filename: '../../recording.wav',
-          contentType: 'audio/wav',
-        });
+        .send({ transcript: 'python' });
       expect(okRes.status).toBe(200);
-      expect(transcribeAudio).toHaveBeenCalledWith(
-        expect.any(Buffer),
-        'recording.wav',
-        'audio/wav',
-        { languageCode: 'en-IN' },
-      );
+      expect(okRes.body.data.detectedSkill).toBe('Python');
     });
   });
 
