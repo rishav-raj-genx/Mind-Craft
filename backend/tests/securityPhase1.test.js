@@ -226,6 +226,8 @@ describe('Phase 1 Security Hardening & Regression Suite', () => {
       photoUrl: 'https://example.com/alice.png',
       gender: 'Female',
       collegeLocation: 'Mumbai',
+      linkedinUsername: 'victim-in',
+      githubUsername: 'victim-gh',
       latitude: 19.076,
       longitude: 72.8777,
       profileComplete: true,
@@ -449,6 +451,8 @@ describe('Phase 1 Security Hardening & Regression Suite', () => {
       expect(updatedVictim.photoUrl).toBeNull();
       expect(updatedVictim.gender).toBeNull();
       expect(updatedVictim.collegeLocation).toBeNull();
+      expect(updatedVictim.linkedinUsername).toBeNull();
+      expect(updatedVictim.githubUsername).toBeNull();
       expect(updatedVictim.latitude).toBeNull();
       expect(updatedVictim.longitude).toBeNull();
 

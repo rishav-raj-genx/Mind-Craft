@@ -143,6 +143,11 @@ const mockPrisma = {
         collegeLocation: data.collegeLocation || '',
         departmentId: data.departmentId || null,
         year: data.year ? String(data.year) : '',
+        linkedinUsername: data.linkedinUsername ?? null,
+        githubUsername: data.githubUsername ?? null,
+        leetcodeUsername: data.leetcodeUsername ?? null,
+        codeforcesUsername: data.codeforcesUsername ?? null,
+        codechefUsername: data.codechefUsername ?? null,
         profileComplete: true,
         mindTokens: 0,
         currentStreak: 1,
@@ -850,5 +855,68 @@ describe('Full Authentication & Onboarding Lifecycle Integration', () => {
     expect(rOther.status).toBe(400);
     expect(rOther.body.error).not.toBe('Database operation failed.');
     expect(rOther.body.error).toContain('P2011');
+  });
+
+  it('Test 10: Social profile handles persist through register, sync and profile update, and can be cleared', async () => {
+    const clerkUserId = 'user_test_social_6000';
+    dbUser = null;
+    dbUserSkills = [];
+    verifyToken.mockResolvedValue({ sub: clerkUserId, email: 'social@hitech.edu', name: 'Social Student' });
+
+    const send = (method, path, body) => request(app)[method](path)
+      .set('Authorization', 'Bearer valid_clerk_jwt_social')
+      .send(body);
+
+    const registered = await send('post', '/api/user/register', {
+      name: 'Social Student',
+      college: 'HiTech',
+      department: 'CSE',
+      teaches: ['DSA'],
+      learns: ['WEB'],
+      linkedinUsername: '  jane-doe ',
+      githubUsername: '@janedoe',
+      leetcodeUsername: 'jane_lc',
+      codeforcesUsername: '',
+    });
+    const saved = {
+      linkedinUsername: 'jane-doe',
+      githubUsername: 'janedoe',
+      leetcodeUsername: 'jane_lc',
+      codeforcesUsername: '',
+      codechefUsername: '',
+    };
+    expect(registered.status).toBe(200);
+    expect(registered.body.user).toMatchObject(saved);
+    expect(dbUser.codeforcesUsername).toBeNull();
+
+    // Both "me" endpoints and the profile page return what was saved
+    for (const path of ['/api/auth/me', '/api/user/me']) {
+      const me = await send('get', path);
+      expect(me.body.user).toMatchObject(saved);
+    }
+    const profile = await send('get', `/api/user/${clerkUserId}/profile`);
+    expect(profile.body.data.user).toMatchObject(saved);
+
+    // Empty and invalid values clear a handle without failing the rest of the update
+    const updated = await send('put', '/api/user/profile', {
+      name: 'Jane Doe',
+      linkedinUsername: '',
+      githubUsername: { not: 'a string' },
+      leetcodeUsername: 'x'.repeat(201),
+      codechefUsername: 'jane_cc',
+    });
+    expect(updated.status).toBe(200);
+    expect(updated.body.data).toMatchObject({
+      name: 'Jane Doe',
+      linkedinUsername: '',
+      githubUsername: '',
+      leetcodeUsername: '',
+      codechefUsername: 'jane_cc',
+    });
+
+    // Handles that are not sent are kept
+    const synced = await send('post', '/api/user/sync', { githubUsername: 'janedoe2' });
+    expect(synced.status).toBe(200);
+    expect(synced.body.user).toMatchObject({ githubUsername: 'janedoe2', codechefUsername: 'jane_cc' });
   });
 });

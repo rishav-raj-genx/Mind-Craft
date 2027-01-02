@@ -5,6 +5,7 @@
 const express = require('express');
 const router = express.Router();
 const { requireClerkAuth } = require('../middleware/auth');
+const { formatSocialHandles } = require('../utils/socialHandles');
 
 router.get('/me', requireClerkAuth, async (req, res, next) => {
   try {
@@ -41,6 +42,7 @@ router.get('/me', requireClerkAuth, async (req, res, next) => {
       department: user.department?.name || '',
       departmentId: user.departmentId,
       year: user.year,
+      ...formatSocialHandles(user),
       mindTokens: user.mindTokens || 0,
       tokenBalance: user.mindTokens || 0,
       currentStreak: user.currentStreak || 0,
