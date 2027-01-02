@@ -90,25 +90,27 @@ function globalErrorHandler(err, _req, res, _next) {
     });
   }
 
-  if (err.code === 'SARVAM_TIMEOUT') {
+  if (err.code === 'PROVIDER_TIMEOUT' || err.code === 'SARVAM_TIMEOUT') {
+    const providerLabel = err.provider || (err.code === 'SARVAM_TIMEOUT' ? 'Sarvam AI' : 'AI');
     return res.status(504).json({
       success: false,
-      error: 'The Sarvam AI service timed out. Please try again.',
+      error: `The ${providerLabel} service timed out. Please try again.`,
       code: err.code,
     });
   }
 
-  if (err.name === 'ProviderRequestError' && err.provider === 'Sarvam AI') {
+  if (err.name === 'ProviderRequestError') {
     const statusCode = err.providerStatus === 400 || err.providerStatus === 401
       || err.providerStatus === 403 || err.providerStatus === 413
       || err.providerStatus === 415
       ? err.providerStatus
       : (err.statusCode || 503);
+    const providerLabel = err.provider || 'Upstream AI service';
     return res.status(statusCode).json({
       success: false,
       error: statusCode < 500
-        ? 'Sarvam AI rejected the request. Please check the submitted data.'
-        : 'Sarvam AI is temporarily unavailable. Please try again.',
+        ? `${providerLabel} rejected the request. Please check the submitted data.`
+        : `${providerLabel} is temporarily unavailable. Please try again.`,
       code: err.code,
     });
   }

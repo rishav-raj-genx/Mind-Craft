@@ -27,6 +27,10 @@ jest.mock('../src/workers/chatPersistenceWorker', () => ({
   isChatPersistenceWorkerRunning: jest.fn(() => false),
 }));
 
+jest.mock('../src/services/aiHintService', () => ({
+  generateStudyHint: jest.fn().mockResolvedValue({ hint: 'Study hint' }),
+}));
+
 const mockTranscribeAudio = jest.fn();
 jest.mock('../src/services/sarvamAI', () => ({
   transcribeAudio: (...args) => mockTranscribeAudio(...args),

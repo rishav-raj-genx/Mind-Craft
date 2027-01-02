@@ -8,7 +8,7 @@ const { requireAuth, optionalAuth } = require('../middleware/auth');
 const { formatValidationErrors } = require('../middleware/errorHandler');
 const { prisma } = require('../config/prisma');
 const { awardForumAnswer } = require('../services/tokenEconomy');
-const { generateStudyHint } = require('../services/sarvamAI');
+const { generateStudyHint } = require('../services/aiHintService');
 const { v4: uuidv4 } = require('uuid');
 const { getPagination } = require('../utils/pagination');
 const { broadcastToGlobal } = require('../services/chatService');
@@ -157,7 +157,7 @@ const processStudyHintInBackground = ({ doubtId, title, content, tag, authorId, 
       aiAssistStatus = aiHint ? (result?.fallback ? 'FALLBACK' : 'GENERATED') : 'EMPTY';
       aiAssistError = result?.warning || null;
     } catch (err) {
-      console.warn('Background Sarvam AI study hint failed:', err.message);
+      console.warn('Background Gemini AI study hint failed:', err.message);
       aiAssistStatus = 'FAILED';
       aiAssistError = err.message || 'Failed to generate study hint';
     }
@@ -167,7 +167,7 @@ const processStudyHintInBackground = ({ doubtId, title, content, tag, authorId, 
         where: { id: doubtId },
         data: {
           aiHint,
-          aiAssistProvider: 'sarvam-ai',
+          aiAssistProvider: 'gemini',
           aiAssistModel,
           aiAssistStatus,
           aiAssistUsage,
@@ -286,7 +286,7 @@ router.post(
             content: trimmedContent,
             primaryTag: trimmedTag,
             aiHint: null,
-            aiAssistProvider: 'sarvam-ai',
+            aiAssistProvider: 'gemini',
             aiAssistModel: null,
             aiAssistStatus: 'PENDING',
             aiAssistGeneratedAt: null,
@@ -318,7 +318,7 @@ router.post(
 
       const formatted = formatDoubt(doubtRecord, user.id);
 
-      // Fire-and-forget Sarvam AI study hint generation
+      // Fire-and-forget Gemini AI study hint generation
       processStudyHintInBackground({
         doubtId: doubtRecord.id,
         title: trimmedTitle,

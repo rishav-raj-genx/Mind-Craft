@@ -5,6 +5,7 @@ const router = express.Router();
 const { requireAuth } = require('../middleware/auth');
 const { formatValidationErrors } = require('../middleware/errorHandler');
 const { findMatches, findBroadMatches, findAnyMatches } = require('../services/matchingEngine');
+const { extractSkillIntent } = require('../services/intentParser');
 const { prisma } = require('../config/prisma');
 const { resolveUser } = require('../utils/userResolver');
 const { getPagination } = require('../utils/pagination');
@@ -441,5 +442,53 @@ router.post('/decline', requireAuth, [body('requestId').trim().notEmpty()], asyn
     next(err);
   }
 });
+
+router.post(
+  '/intent',
+  requireAuth,
+  [
+    body('transcript')
+      .isString()
+      .withMessage('transcript must be a string')
+      .trim()
+      .isLength({ min: 2, max: 500 })
+      .withMessage('transcript must be between 2 and 500 characters'),
+  ],
+  async (req, res, next) => {
+    try {
+      const errors = formatValidationErrors(req);
+      if (errors) return res.status(400).json(errors);
+
+      const transcript = req.body.transcript.trim();
+      const intent = extractSkillIntent(transcript);
+
+      let matches = [];
+      if (intent.skill) {
+        const userId = req.user.clerkUserId || req.user.uid;
+        try {
+          matches = await findMatches(userId, {
+            limit: 10,
+            skillFilter: intent.skill,
+          });
+        } catch (err) {
+          console.warn('⚠️  Match intent query skipped:', err.message);
+        }
+      }
+
+      res.json({
+        success: true,
+        data: {
+          transcript,
+          detectedSkill: intent.skill,
+          confidence: intent.confidence,
+          matchMethod: intent.method,
+          matches,
+        },
+      });
+    } catch (err) {
+      next(err);
+    }
+  },
+);
 
 module.exports = router;

@@ -74,10 +74,8 @@ jest.mock('../src/services/chatService', () => ({
   broadcastToGlobal: jest.fn(),
 }));
 
-jest.mock('../src/services/sarvamAI', () => ({
+jest.mock('../src/services/aiHintService', () => ({
   generateStudyHint: jest.fn(),
-  transcribeAudio: jest.fn(),
-  SUPPORTED_LANGUAGES: {},
 }));
 
 const mockAwardForumAnswer = jest.fn().mockResolvedValue({ awarded: true });
@@ -86,7 +84,7 @@ jest.mock('../src/services/tokenEconomy', () => ({
 }));
 
 const { prisma } = require('../src/config/prisma');
-const { generateStudyHint } = require('../src/services/sarvamAI');
+const { generateStudyHint } = require('../src/services/aiHintService');
 const { broadcastToGlobal } = require('../src/services/chatService');
 const { app, doubtCreationLimiter } = require('../server');
 
@@ -111,7 +109,7 @@ const makeDbDoubt = (overrides = {}) => ({
   upvoteCount: 3,
   answerCount: 1,
   aiHint: null,
-  aiAssistProvider: 'sarvam-ai',
+  aiAssistProvider: 'gemini',
   aiAssistModel: null,
   aiAssistStatus: 'PENDING',
   aiAssistError: null,
@@ -137,7 +135,7 @@ describe('Doubt Forum Remediation & Rate Limiting', () => {
     prisma.user.findMany.mockResolvedValue([]);
   });
 
-  it('POST /api/doubt returns 201 immediately with status PENDING and runs Sarvam AI in background', async () => {
+  it('POST /api/doubt returns 201 immediately with status PENDING and runs Gemini AI in background', async () => {
     let resolveHint;
     const deferredHint = new Promise((resolve) => {
       resolveHint = resolve;
@@ -180,7 +178,7 @@ describe('Doubt Forum Remediation & Rate Limiting', () => {
     // Resolve background AI hint and verify DB update + socket event
     resolveHint({
       hint: 'English: Identify the smallest stopping input.',
-      model: 'sarvam-30b',
+      model: 'gemini-3.5-flash-lite',
       usage: { total_tokens: 40 },
       fallback: false,
     });
@@ -243,7 +241,7 @@ describe('Doubt Forum Remediation & Rate Limiting', () => {
   it('GET /api/doubt?q=recursion filters doubts by text across title and content', async () => {
     const recursionDoubt = makeDbDoubt({
       aiAssistStatus: 'FAILED',
-      aiAssistError: 'Sarvam timeout',
+      aiAssistError: 'Gemini timeout',
     });
     prisma.doubt.findMany.mockResolvedValue([recursionDoubt]);
 
@@ -254,7 +252,7 @@ describe('Doubt Forum Remediation & Rate Limiting', () => {
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
     expect(res.body.data).toHaveLength(1);
-    expect(res.body.data[0].aiAssistError).toBe('Sarvam timeout');
+    expect(res.body.data[0].aiAssistError).toBe('Gemini timeout');
     expect(res.body.data[0].status).toBe('OPEN');
 
     expect(prisma.doubt.findMany).toHaveBeenCalledWith(
@@ -363,7 +361,7 @@ describe('Doubt Forum Remediation & Rate Limiting', () => {
     expect(mockAwardForumAnswer).not.toHaveBeenCalled();
   });
 
-  it('POST /api/doubt accepts multipart/form-data with short math doubt ("2+2=?") and 2 real PNG images, compresses to WebP via sharp, broadcasts notification, and triggers Sarvam AI hint', async () => {
+  it('POST /api/doubt accepts multipart/form-data with short math doubt ("2+2=?") and 2 real PNG images, compresses to WebP via sharp, broadcasts notification, and triggers Gemini AI hint', async () => {
     const png1 = await sharp({
       create: { width: 400, height: 300, channels: 3, background: { r: 220, g: 40, b: 40 } },
     }).png().toBuffer();
@@ -374,7 +372,7 @@ describe('Doubt Forum Remediation & Rate Limiting', () => {
     prisma.user.findMany.mockResolvedValue([{ id: 'peer-id-2' }]);
     generateStudyHint.mockResolvedValue({
       hint: 'English: Add 2 and 2 to get 4.\nHindi: 2 और 2 जोड़ने पर 4 मिलता है।',
-      model: 'sarvam-30b',
+      model: 'gemini-3.5-flash-lite',
       usage: { total_tokens: 25 },
       fallback: false,
     });
@@ -498,7 +496,7 @@ describe('Doubt Forum Remediation & Rate Limiting', () => {
     prisma.doubt.update.mockResolvedValue({});
     generateStudyHint.mockResolvedValue({
       hint: 'Check loop invariants.',
-      model: 'sarvam-30b',
+      model: 'gemini-3.5-flash-lite',
       usage: { total_tokens: 10 },
       fallback: false,
     });
@@ -540,7 +538,7 @@ describe('Doubt Forum Remediation & Rate Limiting', () => {
     prisma.doubt.update.mockResolvedValue({});
     generateStudyHint.mockResolvedValue({
       hint: 'Fallback hint.',
-      model: 'sarvam-30b',
+      model: 'gemini-3.5-flash-lite',
       usage: { total_tokens: 8 },
       fallback: false,
     });

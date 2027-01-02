@@ -5,6 +5,7 @@ packages:
 allowBuilds:
   '@clerk/shared': true
   '@firebase/util': true
+  '@google/genai': false
   '@parcel/watcher': true
   '@prisma/client': true
   '@prisma/engines': true
