@@ -269,10 +269,26 @@ describe('FindMate Component', () => {
 
     fireEvent.click(screen.getAllByRole('button', { name: /why matched\?/i })[0]);
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close compatibility graph' })).toBeInTheDocument();
     expect(document.body.style.overflow).toBe('hidden');
 
     fireEvent.keyDown(document, { key: 'Escape' });
 
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(document.body.style.overflow).toBe('');
+  });
+
+  it('closes the Why matched modal on backdrop click but not on dialog content click', async () => {
+    renderComponent();
+
+    fireEvent.click(screen.getAllByRole('button', { name: /why matched\?/i })[0]);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toBeInTheDocument();
+
+    fireEvent.click(dialog);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    fireEvent.click(dialog.parentElement);
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(document.body.style.overflow).toBe('');
   });
@@ -285,5 +301,25 @@ describe('FindMate Component', () => {
     expect(screen.getByLabelText('College')).toBeInTheDocument();
     expect(screen.getByLabelText('Department')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'All', pressed: true })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Any', pressed: true })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: '4', pressed: false })).toHaveLength(2);
+    expect(screen.getByRole('button', { name: '5', pressed: false })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Relevance', pressed: true })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Highest Rating', pressed: false })).toBeInTheDocument();
+  });
+
+  it('renders a skeleton card grid while matches are loading', () => {
+    peerHooks.usePeerMatches.mockReturnValue({
+      data: { matches: [], total: 0, hasMore: false },
+      isLoading: true,
+      isError: false,
+    });
+
+    renderComponent();
+
+    const status = screen.getByRole('status');
+    expect(status).toHaveAttribute('aria-busy', 'true');
+    expect(status).toHaveTextContent(/finding the perfect matches/i);
+    expect(status.querySelectorAll('.animate-pulse')).toHaveLength(4);
   });
 });

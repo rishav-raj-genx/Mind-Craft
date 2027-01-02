@@ -70,7 +70,12 @@ const isNewMember = (createdAt) => {
 // ─── Why Matched Graph (Force Directed Modal) ──────────────────────────
 const MatchGraph = ({ mate, currentUserName = 'You', onClose }) => {
   const containerRef = useRef(null);
+  const onCloseRef = useRef(onClose);
   const [dimensions, setDimensions] = useState({ width: 400, height: 300 });
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     if (containerRef.current) {
@@ -85,14 +90,14 @@ const MatchGraph = ({ mate, currentUserName = 'You', onClose }) => {
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const handleKeyDown = (e) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current?.();
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => {
       document.removeEventListener('keydown', handleKeyDown);
       document.body.style.overflow = previousOverflow;
     };
-  }, [onClose]);
+  }, []);
 
   const sharedSkills = mate.sharedSkills?.length
     ? mate.sharedSkills.slice(0, 3)
