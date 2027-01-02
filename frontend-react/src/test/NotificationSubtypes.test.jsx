@@ -557,4 +557,62 @@ describe('NotificationSubtypes & Inbox Hydration', () => {
       timestamp: ts,
     });
   });
+
+  it('deduplicates paired badge:unlocked and global_notification badge_unlocked events', async () => {
+    const notifRef = { current: null };
+    const Probe = () => {
+      const value = useNotifications();
+      useEffect(() => {
+        notifRef.current = value;
+      }, [value]);
+      return null;
+    };
+
+    render(
+      <MemoryRouter initialEntries={['/notifications']}>
+        <NotificationProvider>
+          <Probe />
+        </NotificationProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(mockSocketHandlers['badge:unlocked']).toBeDefined();
+      expect(mockSocketHandlers.global_notification).toBeDefined();
+    });
+
+    act(() => {
+      mockSocketHandlers['badge:unlocked']({
+        badgeId: 'session_pro',
+        name: 'Session Pro',
+        emoji: '📚',
+        level: 1,
+        tokenReward: 20,
+      });
+      mockSocketHandlers.global_notification({
+        type: 'global_notification',
+        subType: 'badge_unlocked',
+        notification: {
+          title: 'Badge Unlocked: Session Pro 📚',
+          body: 'You reached Level 1 on Session Pro!',
+        },
+        data: {
+          badgeId: 'session_pro',
+          name: 'Session Pro',
+          level: 1,
+          tokenReward: 20,
+          route: '/badges',
+        },
+        timestamp: 1700000020000,
+      });
+    });
+
+    expect(notifRef.current.notifications).toHaveLength(1);
+    expect(notifRef.current.notifications[0]).toMatchObject({
+      id: 'badge-session_pro-lv1',
+      category: 'gamification',
+      message: 'Level 1 unlocked (+20 Tokens)!',
+      route: '/badges',
+    });
+  });
 });
