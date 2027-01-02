@@ -68,19 +68,58 @@ async function findUserByIdentity(fields) {
   });
 }
 
+function hasNonEmptyText(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function buildUserUpdate(existing, fields) {
+  const { hasVerifiedEmail, ...dbFields } = fields;
+
+  if (!existing.profileComplete) {
+    return {
+      data: {
+        ...dbFields,
+        deletedAt: null,
+      },
+      effectiveFields: dbFields,
+    };
+  }
+
+  const data = {
+    clerkUserId: dbFields.clerkUserId,
+    deletedAt: null,
+  };
+
+  if (hasVerifiedEmail) {
+    data.email = dbFields.email;
+  }
+
+  if (!hasNonEmptyText(existing.name) && hasNonEmptyText(dbFields.name)) {
+    data.name = dbFields.name;
+  }
+
+  if (!hasNonEmptyText(existing.photoUrl) && hasNonEmptyText(dbFields.photoUrl)) {
+    data.photoUrl = dbFields.photoUrl;
+  }
+
+  const effectiveFields = {
+    name: 'name' in data ? data.name : existing.name,
+    photoUrl: 'photoUrl' in data ? data.photoUrl : existing.photoUrl,
+  };
+
+  return { data, effectiveFields };
+}
+
 async function updateExistingUser(existing, fields) {
   if (existing.deletedAt) {
     return existing;
   }
-  const { hasVerifiedEmail: _hasVerifiedEmail, ...dbFields } = fields;
+  const { data, effectiveFields } = buildUserUpdate(existing, fields);
   const updated = await prisma.user.update({
     where: { id: existing.id },
-    data: {
-      ...dbFields,
-      deletedAt: null,
-    },
+    data,
   });
-  const shouldInvalidateMatching = hasMatchingIdentityChange(existing, dbFields);
+  const shouldInvalidateMatching = hasMatchingIdentityChange(existing, effectiveFields);
   await safeInvalidate(updated.id, [fields.clerkUserId, existing.clerkUserId], {
     matchingFeeds: shouldInvalidateMatching,
   });
@@ -128,7 +167,6 @@ async function syncCreatedUser(data) {
 
 async function syncUpdatedUser(data) {
   const fields = identityFields(data);
-  const { hasVerifiedEmail: _hasVerifiedEmail, ...dbFields } = fields;
   try {
     const existing = await prisma.user.findUnique({
       where: { clerkUserId: fields.clerkUserId },
@@ -138,18 +176,8 @@ async function syncUpdatedUser(data) {
         console.log(`[Clerk Webhook] Ignored update for deactivated user ${fields.clerkUserId}`);
         return existing;
       }
-      const updated = await prisma.user.update({
-        where: { id: existing.id },
-        data: {
-          ...dbFields,
-          deletedAt: null,
-        },
-      });
+      const updated = await updateExistingUser(existing, fields);
       console.log(`[Clerk Webhook] Updated user ${fields.clerkUserId}`);
-      const shouldInvalidateMatching = hasMatchingIdentityChange(existing, dbFields);
-      await safeInvalidate(updated.id, [fields.clerkUserId, existing.clerkUserId], {
-        matchingFeeds: shouldInvalidateMatching,
-      });
       return updated;
     }
     return syncCreatedUser(data);
