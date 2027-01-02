@@ -374,21 +374,138 @@ describe('Socket.io Chat Persistence Fallback & Guards', () => {
     });
     await new Promise((resolve) => setImmediate(resolve));
 
-    expect(roomEmissions).toContainEqual(
+    const globalNewMsgEmissions = roomEmissions.filter((e) => e.event === 'global_new_message');
+    expect(globalNewMsgEmissions).toHaveLength(1);
+    expect(globalNewMsgEmissions[0]).toEqual(
       expect.objectContaining({
         room: `user:${recipientId}`,
         event: 'global_new_message',
         payload: expect.objectContaining({
           type: 'global_new_message',
           matchId: threadId,
+          id: emittedChatMsg.payload.messageId,
+          messageId: emittedChatMsg.payload.messageId,
           text: 'Fast queued message',
         }),
       }),
     );
-    expect(roomEmissions).toContainEqual(
+  });
+
+  it('emits global_new_message once per recipient with resolved persisted messageId and id, skipping sender', async () => {
+    isChatPersistenceWorkerRunning.mockReturnValue(false);
+    const recipientId = '44444444-4444-4444-8444-444444444444';
+    const recipientClerkId = 'user_2recipient_clerk';
+    const persistedMessageId = '55555555-5555-4555-8555-555555555555';
+
+    mockTx.chatMessage.upsert.mockImplementation(async ({ create }) => ({
+      id: persistedMessageId,
+      threadId: create.threadId,
+      senderId: create.senderId,
+      clientMessageId: create.clientMessageId,
+      text: create.text,
+      createdAt: create.createdAt || new Date(),
+    }));
+    mockPrisma.chatThread.findUnique.mockResolvedValue({
+      id: threadId,
+      participants: [
+        {
+          userId: senderUser.id,
+          user: { id: senderUser.id, clerkUserId: senderUser.clerkUserId },
+        },
+        {
+          userId: recipientId,
+          user: { id: recipientId, clerkUserId: recipientClerkId },
+        },
+      ],
+    });
+
+    const socket = createMockSocket('sock-dedupe-gnm', senderUser);
+    connectionHandler(socket);
+
+    const ack = jest.fn();
+    await socket.trigger(
+      'chat:message',
+      {
+        threadId,
+        text: 'Single emit check',
+        clientMessageId: 'local-dedupe-1',
+      },
+      ack,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const emittedChatMsg = roomEmissions.find((e) => e.event === 'chat:message');
+    expect(emittedChatMsg.payload.messageId).toBe(persistedMessageId);
+
+    const globalNewMsgEmissions = roomEmissions.filter((e) => e.event === 'global_new_message');
+    expect(globalNewMsgEmissions).toHaveLength(1);
+    expect(globalNewMsgEmissions[0]).toEqual(
+      expect.objectContaining({
+        room: `user:${recipientId}`,
+        event: 'global_new_message',
+        payload: expect.objectContaining({
+          type: 'global_new_message',
+          matchId: threadId,
+          id: persistedMessageId,
+          messageId: persistedMessageId,
+          senderUid: senderUser.clerkUserId,
+          text: 'Single emit check',
+        }),
+      }),
+    );
+  });
+
+  it('falls back to recipient clerkUserId room once when p.userId is missing', async () => {
+    isChatPersistenceWorkerRunning.mockReturnValue(false);
+    const recipientClerkId = 'user_2fallback_clerk';
+    const persistedMessageId = '66666666-6666-4666-8666-666666666666';
+
+    mockTx.chatMessage.upsert.mockImplementation(async ({ create }) => ({
+      id: persistedMessageId,
+      threadId: create.threadId,
+      senderId: create.senderId,
+      clientMessageId: create.clientMessageId,
+      text: create.text,
+      createdAt: create.createdAt || new Date(),
+    }));
+    mockPrisma.chatThread.findUnique.mockResolvedValue({
+      id: threadId,
+      participants: [
+        {
+          userId: null,
+          user: { id: null, clerkUserId: recipientClerkId },
+        },
+        {
+          userId: null,
+          user: { id: null, clerkUserId: senderUser.clerkUserId },
+        },
+      ],
+    });
+
+    const socket = createMockSocket('sock-fallback-room', senderUser);
+    connectionHandler(socket);
+
+    await socket.trigger(
+      'chat:message',
+      {
+        threadId,
+        text: 'Fallback room check',
+        clientMessageId: 'local-fallback-room',
+      },
+      jest.fn(),
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const globalNewMsgEmissions = roomEmissions.filter((e) => e.event === 'global_new_message');
+    expect(globalNewMsgEmissions).toHaveLength(1);
+    expect(globalNewMsgEmissions[0]).toEqual(
       expect.objectContaining({
         room: `user:${recipientClerkId}`,
         event: 'global_new_message',
+        payload: expect.objectContaining({
+          id: persistedMessageId,
+          messageId: persistedMessageId,
+        }),
       }),
     );
   });

@@ -343,21 +343,20 @@ function initSocketServer(httpServer) {
             const timestamp = new Date(nowIso).getTime();
             for (const p of thread.participants) {
               if (!p || p.userId === verifiedUserId || p.leftAt) continue;
+              if (socket.user?.clerkUserId && p.user?.clerkUserId === socket.user.clerkUserId) continue;
+              const targetUserId = p.userId || p.user?.clerkUserId;
+              if (!targetUserId) continue;
               const notifPayload = {
                 type: 'global_new_message',
                 matchId: threadId,
+                id: targetMessageId,
                 messageId: targetMessageId,
                 senderUid: socket.user?.clerkUserId,
                 senderName: socket.user?.name,
                 text: trimmedText,
                 timestamp,
               };
-              if (p.userId) {
-                emitToUser(p.userId, 'global_new_message', notifPayload);
-              }
-              if (p.user?.clerkUserId && p.user.clerkUserId !== p.userId) {
-                emitToUser(p.user.clerkUserId, 'global_new_message', notifPayload);
-              }
+              emitToUser(targetUserId, 'global_new_message', notifPayload);
             }
           } catch (_notifyErr) {}
         };

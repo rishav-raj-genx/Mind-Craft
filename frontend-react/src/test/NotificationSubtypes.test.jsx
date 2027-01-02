@@ -1,7 +1,8 @@
+import { useEffect } from 'react';
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { NotificationProvider } from '../context/NotificationContext';
+import { NotificationProvider, useNotifications } from '../context/NotificationContext';
 import Notifications from '../pages/Notifications';
 import * as authContext from '../context/AuthContext';
 import { chatService } from '../services/chatService';
@@ -284,5 +285,276 @@ describe('NotificationSubtypes & Inbox Hydration', () => {
     unmount();
     expect(mockSocketInstance.off).toHaveBeenCalledWith('error', expect.any(Function));
     warnSpy.mockRestore();
+  });
+
+  it('deduplicates a single message across chat:message, global_new_message, and REST hydration into one notification', async () => {
+    const notifRef = { current: null };
+    const Probe = () => {
+      const value = useNotifications();
+      useEffect(() => {
+        notifRef.current = value;
+      }, [value]);
+      return null;
+    };
+
+    const ts = 1700000000000;
+    chatService.getThreads.mockResolvedValue({
+      data: [
+        {
+          matchId: 'thread-dedupe',
+          partner: { uid: 'clerk-user-2', name: 'Bob' },
+          lastMessage: 'Hello dedupe',
+          lastMessageTime: ts,
+          lastMessageSender: 'clerk-user-2',
+          unread: false,
+        },
+      ],
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/notifications']}>
+        <NotificationProvider>
+          <Probe />
+        </NotificationProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(mockSocketHandlers['chat:message']).toBeDefined();
+      expect(mockSocketHandlers.global_new_message).toBeDefined();
+    });
+
+    act(() => {
+      mockSocketHandlers['chat:message']({
+        threadId: 'thread-dedupe',
+        messageId: 'm-123',
+        senderUid: 'clerk-user-2',
+        senderName: 'Bob',
+        text: 'Hello dedupe',
+        createdAt: new Date(ts).toISOString(),
+      });
+      mockSocketHandlers.global_new_message({
+        type: 'global_new_message',
+        matchId: 'thread-dedupe',
+        id: 'm-123',
+        messageId: 'm-123',
+        senderUid: 'clerk-user-2',
+        senderName: 'Bob',
+        text: 'Hello dedupe',
+        timestamp: ts,
+      });
+    });
+
+    expect(notifRef.current.notifications).toHaveLength(1);
+    expect(notifRef.current.notifications[0].id).toBe('msg-thread-dedupe-m-123');
+
+    // Simulate reconnect REST hydration returning the same unread message without lastMessageId
+    chatService.getThreads.mockResolvedValue({
+      data: [
+        {
+          matchId: 'thread-dedupe',
+          partner: { uid: 'clerk-user-2', name: 'Bob' },
+          lastMessage: 'Hello dedupe',
+          lastMessageTime: ts,
+          lastMessageSender: 'clerk-user-2',
+          unread: true,
+        },
+      ],
+    });
+
+    await act(async () => {
+      await notifRef.current.fetchInitialData();
+    });
+
+    expect(notifRef.current.notifications).toHaveLength(1);
+    expect(notifRef.current.notifications[0].id).toBe('msg-thread-dedupe-m-123');
+  });
+
+  it('skips global_new_message notifications when viewing that thread or when sent by current user', async () => {
+    const notifRef = { current: null };
+    const Probe = () => {
+      const value = useNotifications();
+      useEffect(() => {
+        notifRef.current = value;
+      }, [value]);
+      return null;
+    };
+
+    render(
+      <MemoryRouter initialEntries={['/chat/thread-active']}>
+        <NotificationProvider>
+          <Probe />
+        </NotificationProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(mockSocketHandlers.global_new_message).toBeDefined();
+    });
+
+    act(() => {
+      // Viewing the thread
+      mockSocketHandlers.global_new_message({
+        type: 'global_new_message',
+        matchId: 'thread-active',
+        id: 'm-active-1',
+        messageId: 'm-active-1',
+        senderUid: 'clerk-user-2',
+        senderName: 'Bob',
+        text: 'Should be skipped while viewing',
+        timestamp: 5000,
+      });
+      // Self-sent message in another thread
+      mockSocketHandlers.global_new_message({
+        type: 'global_new_message',
+        matchId: 'thread-other',
+        id: 'm-self-1',
+        messageId: 'm-self-1',
+        senderUid: 'clerk-user-1',
+        senderName: 'Alice',
+        text: 'My own message',
+        timestamp: 6000,
+      });
+    });
+
+    expect(notifRef.current.notifications).toHaveLength(0);
+  });
+
+  it('unifies notification ID prefix across REST lastMessageId and socket global_new_message without matchId', async () => {
+    const notifRef = { current: null };
+    const Probe = () => {
+      const value = useNotifications();
+      useEffect(() => {
+        notifRef.current = value;
+      }, [value]);
+      return null;
+    };
+
+    const ts = 1700000005000;
+    chatService.getThreads.mockResolvedValue({
+      data: [
+        {
+          matchId: 'thread-rest',
+          partner: { uid: 'clerk-user-2', name: 'Bob' },
+          lastMessage: 'From REST',
+          lastMessageId: 'm-rest-1',
+          lastMessageTime: ts,
+          lastMessageSender: 'clerk-user-2',
+          unread: true,
+        },
+      ],
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/notifications']}>
+        <NotificationProvider>
+          <Probe />
+        </NotificationProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(mockSocketHandlers.global_new_message).toBeDefined();
+      expect(notifRef.current?.notifications).toHaveLength(1);
+    });
+
+    expect(notifRef.current.notifications[0].id).toBe('msg-thread-rest-m-rest-1');
+
+    act(() => {
+      mockSocketHandlers.global_new_message({
+        type: 'global_new_message',
+        matchId: 'thread-rest',
+        id: 'm-rest-1',
+        messageId: 'm-rest-1',
+        senderUid: 'clerk-user-2',
+        senderName: 'Bob',
+        text: 'From REST',
+        timestamp: ts,
+      });
+      mockSocketHandlers.global_new_message({
+        type: 'global_new_message',
+        id: 'm-nomatch-1',
+        senderUid: 'clerk-user-2',
+        senderName: 'Bob',
+        text: 'No match id event',
+        timestamp: ts + 1000,
+      });
+    });
+
+    expect(notifRef.current.notifications).toHaveLength(2);
+    expect(notifRef.current.notifications.map((n) => n.id)).toContain('msg-thread-rest-m-rest-1');
+    expect(notifRef.current.notifications.map((n) => n.id)).toContain('msg-m-nomatch-1');
+  });
+
+  it('preserves read state and socket notification copy when REST hydration returns same message without lastMessageId', async () => {
+    const notifRef = { current: null };
+    const Probe = () => {
+      const value = useNotifications();
+      useEffect(() => {
+        notifRef.current = value;
+      }, [value]);
+      return null;
+    };
+
+    const ts = 1700000010000;
+    render(
+      <MemoryRouter initialEntries={['/notifications']}>
+        <NotificationProvider>
+          <Probe />
+        </NotificationProvider>
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(mockSocketHandlers['chat:message']).toBeDefined();
+    });
+
+    act(() => {
+      mockSocketHandlers['chat:message']({
+        threadId: 'thread-preserve',
+        messageId: 'm-preserve-1',
+        senderUid: 'clerk-user-2',
+        senderName: 'Bob',
+        text: 'Original socket text',
+        createdAt: new Date(ts).toISOString(),
+      });
+    });
+
+    expect(notifRef.current.notifications).toHaveLength(1);
+    const originalTitle = notifRef.current.notifications[0].title;
+    const originalMessage = notifRef.current.notifications[0].message;
+
+    act(() => {
+      notifRef.current.markNotificationRead('msg-thread-preserve-m-preserve-1');
+    });
+    expect(notifRef.current.notifications[0].read).toBe(true);
+
+    // REST hydration returns ISO string timestamp, unread: true, and no lastMessageId
+    chatService.getThreads.mockResolvedValue({
+      data: [
+        {
+          matchId: 'thread-preserve',
+          partner: { uid: 'clerk-user-2', name: 'Bob' },
+          lastMessage: 'Original socket text',
+          lastMessageTime: new Date(ts).toISOString(),
+          lastMessageSender: 'clerk-user-2',
+          unread: true,
+        },
+      ],
+    });
+
+    await act(async () => {
+      await notifRef.current.fetchInitialData();
+    });
+
+    expect(notifRef.current.notifications).toHaveLength(1);
+    expect(notifRef.current.notifications[0]).toMatchObject({
+      id: 'msg-thread-preserve-m-preserve-1',
+      messageId: 'm-preserve-1',
+      title: originalTitle,
+      message: originalMessage,
+      read: true,
+      timestamp: ts,
+    });
   });
 });

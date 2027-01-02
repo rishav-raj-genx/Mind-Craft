@@ -49,6 +49,46 @@ const toTimestamp = (rawTimestamp) => {
   return Number.isNaN(parsed) ? Date.now() : parsed;
 };
 
+const buildMessageNotificationId = ({ matchId, messageId, timestamp }) => {
+  if (matchId && messageId) return `msg-${matchId}-${messageId}`;
+  if (matchId) return `msg-${matchId}-${toTimestamp(timestamp)}`;
+  return `msg-${messageId || toTimestamp(timestamp)}`;
+};
+
+const upsertNotificationItem = (list, notif) => {
+  const existingIdx = list.findIndex((item) => {
+    if (item.id === notif.id) return true;
+    // Match a REST thread hydration entry (no messageId) with a live socket
+    // message notification for the same thread and timestamp.
+    return (
+      item.category === CATEGORIES.MESSAGE &&
+      notif.category === CATEGORIES.MESSAGE &&
+      Boolean(item.matchId) &&
+      item.matchId === notif.matchId &&
+      Boolean(item.timestamp) &&
+      item.timestamp === notif.timestamp &&
+      Boolean(item.messageId) !== Boolean(notif.messageId)
+    );
+  });
+
+  if (existingIdx !== -1) {
+    const updated = [...list];
+    const existing = updated[existingIdx];
+    const preserveExistingCopy = Boolean(existing.messageId && !notif.messageId);
+    updated[existingIdx] = {
+      ...existing,
+      ...notif,
+      id: notif.messageId ? notif.id : existing.id,
+      messageId: notif.messageId || existing.messageId,
+      title: preserveExistingCopy ? existing.title : notif.title,
+      message: preserveExistingCopy ? existing.message : notif.message,
+      read: Boolean(existing.read || notif.read),
+    };
+    return updated;
+  }
+  return [notif, ...list];
+};
+
 const upsertThreadPreview = (prev, { matchId, text, timestamp, senderUid, senderName, isSelf }) => {
   if (!matchId) return prev;
   const existingIdx = prev.findIndex((t) => t.matchId === matchId);
@@ -180,15 +220,7 @@ export const NotificationProvider = ({ children }) => {
   }, []);
 
   const pushNotification = useCallback((notif) => {
-    setNotifications((prev) => {
-      const existingIdx = prev.findIndex((n) => n.id === notif.id);
-      if (existingIdx !== -1) {
-        const updated = [...prev];
-        updated[existingIdx] = { ...updated[existingIdx], ...notif };
-        return updated;
-      }
-      return [notif, ...prev];
-    });
+    setNotifications((prev) => upsertNotificationItem(prev, notif));
   }, []);
 
   const fetchInitialData = useCallback(async () => {
@@ -202,16 +234,19 @@ export const NotificationProvider = ({ children }) => {
       data.forEach((t) => {
         if (t.unread && t.lastMessageSender !== currentUser.uid) {
           counts[t.matchId] = (counts[t.matchId] || 0) + 1;
+          const timestamp = toTimestamp(t.lastMessageTime);
+          const messageId = t.lastMessageId;
           pushNotification({
-            id: `msg-${t.matchId}-${t.lastMessageTime || Date.now()}`,
+            id: buildMessageNotificationId({ matchId: t.matchId, messageId, timestamp }),
             category: CATEGORIES.MESSAGE,
             type: 'UNREAD_CHAT',
             title: 'New Message',
             message: `You have an unread message from ${t.partner?.name || 'a study partner'}.`,
-            timestamp: t.lastMessageTime || Date.now(),
+            timestamp,
             read: false,
             route: `/chat/${t.matchId}`,
             matchId: t.matchId,
+            ...(messageId ? { messageId } : {}),
           });
         }
       });
@@ -250,33 +285,25 @@ export const NotificationProvider = ({ children }) => {
         data.forEach((t) => {
           if (t.unread && t.lastMessageSender !== currentUser.uid) {
             counts[t.matchId] = (counts[t.matchId] || 0) + 1;
+            const timestamp = toTimestamp(t.lastMessageTime);
+            const messageId = t.lastMessageId;
             newNotifs.push({
-              id: `msg-${t.matchId}-${t.lastMessageTime || Date.now()}`,
+              id: buildMessageNotificationId({ matchId: t.matchId, messageId, timestamp }),
               category: CATEGORIES.MESSAGE,
               type: 'UNREAD_CHAT',
               title: 'New Message',
               message: `You have an unread message from ${t.partner?.name || 'a study partner'}.`,
-              timestamp: t.lastMessageTime || Date.now(),
+              timestamp,
               read: false,
               route: `/chat/${t.matchId}`,
               matchId: t.matchId,
+              ...(messageId ? { messageId } : {}),
             });
           }
         });
         setUnreadCounts(counts);
         if (newNotifs.length > 0) {
-          setNotifications((prev) => {
-            const combined = [...prev];
-            newNotifs.forEach((n) => {
-              const idx = combined.findIndex((item) => item.id === n.id);
-              if (idx !== -1) {
-                combined[idx] = { ...combined[idx], ...n };
-              } else {
-                combined.unshift(n);
-              }
-            });
-            return combined;
-          });
+          setNotifications((prev) => newNotifs.reduce(upsertNotificationItem, prev));
         }
       } catch (err) {
         console.warn('Error fetching initial notification data', err);
@@ -462,6 +489,7 @@ export const NotificationProvider = ({ children }) => {
           read: false,
           route: route || (matchId ? `/chat/${matchId}` : '/notifications'),
           matchId,
+          ...(messageId ? { messageId } : {}),
         });
       }
     };
@@ -499,7 +527,7 @@ export const NotificationProvider = ({ children }) => {
         text: message.text,
         timestamp,
         route: matchId ? `/chat/${matchId}` : '/notifications',
-        notifId: `msg-${matchId}-${message.messageId || Date.now()}`,
+        notifId: buildMessageNotificationId({ matchId, messageId: message.messageId, timestamp }),
         notifTitle: 'New Message',
         notifMessage: `New message from ${message.senderName || 'Study Partner'}`,
       });
@@ -647,9 +675,7 @@ export const NotificationProvider = ({ children }) => {
         text,
         timestamp,
         route,
-        notifId: matchId
-          ? `msg-${matchId}-${messageId || Date.now()}`
-          : `gnm-${messageId || Date.now()}`,
+        notifId: buildMessageNotificationId({ matchId, messageId, timestamp }),
         notifTitle: data.notification?.title || 'New Message',
         notifMessage: data.notification?.body || data.text || `New message from ${senderName}`,
       });
