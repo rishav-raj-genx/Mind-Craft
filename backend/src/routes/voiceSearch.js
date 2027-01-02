@@ -152,6 +152,10 @@ const upload = multer({
   },
 });
 
+// Allow modest multipart boundary/header overhead in the Content-Length pre-check;
+// multer strictly enforces fileSize: MAX_AUDIO_SIZE_BYTES on the audio part itself.
+const MULTIPART_OVERHEAD_BYTES = 64 * 1024;
+
 /**
  * MIME-type and file-size verification middleware.
  *
@@ -170,7 +174,7 @@ function validateAudioHeaders(req, res, next) {
 
   // Check Content-Length if provided
   const contentLength = parseInt(req.headers['content-length'], 10);
-  if (contentLength && contentLength > MAX_AUDIO_SIZE_BYTES) {
+  if (contentLength && contentLength > MAX_AUDIO_SIZE_BYTES + MULTIPART_OVERHEAD_BYTES) {
     return res.status(413).json({
       success: false,
       error: `Audio file too large. Maximum size: ${MAX_AUDIO_SIZE_BYTES / (1024 * 1024)} MB.`,

@@ -1,10 +1,11 @@
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import DoubtForum from '../pages/DoubtForum';
 import * as doubtHooks from '../hooks/useDoubtForum';
 import * as authContext from '../context/AuthContext';
 import * as notifContext from '../context/NotificationContext';
+import { voiceService } from '../services/voiceService';
 
 vi.mock('../context/AuthContext', () => ({
   useAuth: vi.fn(),
@@ -424,5 +425,202 @@ describe('DoubtForum Component', () => {
 
     document.body.style.overflow = '';
     unmount();
+  });
+
+  describe('AddDoubtModal voice dictation', () => {
+    const originalMediaRecorder = globalThis.MediaRecorder;
+    const originalMediaDevices = navigator.mediaDevices;
+
+    const installVoiceStubs = ({ chunks = [new Blob(['audio'], { type: 'audio/webm' })] } = {}) => {
+      const trackStop = vi.fn();
+      const getUserMedia = vi.fn().mockResolvedValue({
+        getTracks: () => [{ stop: trackStop }],
+      });
+      let recorderStopCalls = 0;
+      let lastRecorder = null;
+
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: { getUserMedia },
+      });
+
+      globalThis.MediaRecorder = class {
+        static isTypeSupported() { return true; }
+        constructor(stream, options) {
+          this.stream = stream;
+          this.mimeType = options?.mimeType || 'audio/webm';
+          this.state = 'inactive';
+          lastRecorder = this;
+        }
+        start() {
+          this.state = 'recording';
+        }
+        stop() {
+          recorderStopCalls += 1;
+          this.state = 'inactive';
+          chunks.forEach((chunk) => this.ondataavailable?.({ data: chunk }));
+          this.onstop?.();
+        }
+      };
+
+      return {
+        trackStop,
+        getUserMedia,
+        getRecorderStopCalls: () => recorderStopCalls,
+        getLastRecorder: () => lastRecorder,
+      };
+    };
+
+    const openAskModal = () => {
+      const result = renderComponent();
+      fireEvent.click(screen.getByRole('button', { name: /ask a doubt/i }));
+      return result;
+    };
+
+    afterEach(() => {
+      vi.useRealTimers();
+      globalThis.MediaRecorder = originalMediaRecorder;
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: originalMediaDevices,
+      });
+    });
+
+    it('skips voiceService.search and shows an inline retry hint when audio blob is zero bytes', async () => {
+      const { trackStop } = installVoiceStubs({ chunks: [] });
+      openAskModal();
+
+      fireEvent.click(screen.getByRole('button', { name: /speak/i }));
+      const stopBtn = await screen.findByRole('button', { name: /listening\.\.\. stop/i });
+      fireEvent.click(stopBtn);
+
+      await waitFor(() => {
+        expect(trackStop).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('status')).toHaveTextContent(/no audio|try speaking again/i);
+      });
+      expect(voiceService.search).not.toHaveBeenCalled();
+    });
+
+    it.each(['', '   \n\t  '])(
+      'shows an inline warning when transcript is empty or whitespace (%j)',
+      async (transcript) => {
+        installVoiceStubs();
+        voiceService.search.mockResolvedValue({ data: { transcript } });
+        openAskModal();
+
+        fireEvent.click(screen.getByRole('button', { name: /speak/i }));
+        const stopBtn = await screen.findByRole('button', { name: /listening\.\.\. stop/i });
+        fireEvent.click(stopBtn);
+
+        await waitFor(() => {
+          expect(voiceService.search).toHaveBeenCalledTimes(1);
+          expect(screen.getByRole('status')).toHaveTextContent(/couldn't hear anything clearly/i);
+        });
+        expect(screen.getByLabelText(/describe your doubt/i)).toHaveValue('');
+      },
+    );
+
+    it('defaults language selector to en-IN, exposes all supported languages, and sends selected language', async () => {
+      installVoiceStubs();
+      voiceService.search.mockResolvedValue({ data: { transcript: '  Red-Black tree rotation  ' } });
+      openAskModal();
+
+      const langSelect = screen.getByLabelText(/voice dictation language/i);
+      expect(langSelect).toHaveValue('en-IN');
+
+      const options = Array.from(langSelect.querySelectorAll('option')).map((opt) => [
+        opt.value,
+        opt.textContent,
+      ]);
+      expect(options).toEqual(expect.arrayContaining([
+        ['hi-IN', 'Hindi'],
+        ['ta-IN', 'Tamil'],
+        ['te-IN', 'Telugu'],
+        ['bn-IN', 'Bengali'],
+        ['kn-IN', 'Kannada'],
+        ['mr-IN', 'Marathi'],
+        ['gu-IN', 'Gujarati'],
+        ['ml-IN', 'Malayalam'],
+        ['pa-IN', 'Punjabi'],
+        ['or-IN', 'Odia'],
+        ['as-IN', 'Assamese'],
+        ['ur-IN', 'Urdu'],
+        ['en-IN', 'English (India)'],
+      ]));
+      expect(options).toHaveLength(13);
+
+      fireEvent.change(langSelect, { target: { value: 'hi-IN' } });
+      expect(langSelect).toHaveValue('hi-IN');
+
+      fireEvent.click(screen.getByRole('button', { name: /speak/i }));
+      const stopBtn = await screen.findByRole('button', { name: /listening\.\.\. stop/i });
+      fireEvent.click(stopBtn);
+
+      await waitFor(() => {
+        expect(voiceService.search).toHaveBeenCalledWith(
+          expect.any(Blob),
+          'hi-IN',
+          expect.stringMatching(/^doubt-voice\./),
+        );
+        expect(screen.getByLabelText(/describe your doubt/i)).toHaveValue('Red-Black tree rotation');
+      });
+    });
+
+    it('auto-stops recording after 60 seconds, cleans up microphone tracks, and clears timer on stop/unmount', async () => {
+      vi.useFakeTimers();
+      const { trackStop, getRecorderStopCalls } = installVoiceStubs();
+      voiceService.search.mockResolvedValue({ data: { transcript: 'Timed transcript' } });
+
+      const { unmount } = openAskModal();
+
+      // Start recording and let 60s elapse -> should auto-stop and clean up tracks
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /speak/i }));
+        await Promise.resolve();
+      });
+      expect(screen.getByRole('button', { name: /listening\.\.\. stop/i })).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      expect(getRecorderStopCalls()).toBe(1);
+      expect(trackStop).toHaveBeenCalledTimes(1);
+      expect(voiceService.search).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: /speak/i })).toBeInTheDocument();
+      expect(screen.getByLabelText(/describe your doubt/i)).toHaveValue('Timed transcript');
+
+      // Manual stop clears the pending 60s timer (advancing 60s does not stop again)
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /speak/i }));
+        await Promise.resolve();
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /listening\.\.\. stop/i }));
+        await Promise.resolve();
+      });
+      expect(getRecorderStopCalls()).toBe(2);
+      expect(trackStop).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(getRecorderStopCalls()).toBe(2);
+      expect(trackStop).toHaveBeenCalledTimes(2);
+
+      // Unmount during active recording stops tracks and clears timer without uploading
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /speak/i }));
+        await Promise.resolve();
+      });
+      expect(screen.getByRole('button', { name: /listening\.\.\. stop/i })).toBeInTheDocument();
+
+      unmount();
+      expect(trackStop).toHaveBeenCalledTimes(3);
+      expect(getRecorderStopCalls()).toBe(3);
+      expect(voiceService.search).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    });
   });
 });

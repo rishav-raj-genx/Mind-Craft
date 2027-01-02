@@ -49,6 +49,25 @@ const RECORDER_MIME_OPTIONS = [
   { mimeType: '', extension: 'webm' },
 ];
 
+const MAX_RECORDING_DURATION_MS = 60_000;
+
+// Matches SUPPORTED_LANGUAGES in backend/src/services/sarvamAI.js
+const VOICE_LANGUAGE_OPTIONS = [
+  { code: 'en-IN', label: 'English (India)' },
+  { code: 'hi-IN', label: 'Hindi' },
+  { code: 'ta-IN', label: 'Tamil' },
+  { code: 'te-IN', label: 'Telugu' },
+  { code: 'bn-IN', label: 'Bengali' },
+  { code: 'kn-IN', label: 'Kannada' },
+  { code: 'mr-IN', label: 'Marathi' },
+  { code: 'gu-IN', label: 'Gujarati' },
+  { code: 'ml-IN', label: 'Malayalam' },
+  { code: 'pa-IN', label: 'Punjabi' },
+  { code: 'or-IN', label: 'Odia' },
+  { code: 'as-IN', label: 'Assamese' },
+  { code: 'ur-IN', label: 'Urdu' },
+];
+
 const getSupportedRecorderFormat = () => {
   if (typeof MediaRecorder === 'undefined') return null;
   return RECORDER_MIME_OPTIONS.find(({ mimeType }) => !mimeType || MediaRecorder.isTypeSupported(mimeType));
@@ -244,11 +263,21 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
 
   const [recording, setRecording] = useState(false);
   const [processingVoice, setProcessingVoice] = useState(false);
+  const [voiceLang, setVoiceLang] = useState('en-IN');
+  const [voiceNotice, setVoiceNotice] = useState('');
   const mediaRecorderRef = useRef(null);
   const audioChunksRef = useRef([]);
   const streamRef = useRef(null);
+  const recordingTimerRef = useRef(null);
   const recorderFormatRef = useRef({ mimeType: 'audio/webm', extension: 'webm' });
   const isUnmountingRef = useRef(false);
+
+  const clearRecordingTimer = () => {
+    if (recordingTimerRef.current !== null) {
+      clearTimeout(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+  };
 
   const stopMediaTracks = () => {
     if (streamRef.current) {
@@ -267,6 +296,7 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
     document.body.style.overflow = 'hidden';
     return () => {
       isUnmountingRef.current = true;
+      clearRecordingTimer();
       document.body.style.overflow = '';
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         try {
@@ -325,6 +355,7 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
   const startRecording = async () => {
     try {
       setError('');
+      setVoiceNotice('');
       if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
         setError('Voice typing is not supported in this browser. Please use Chrome, Edge, or Safari 14.1+.');
         return;
@@ -349,6 +380,7 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
         if (event.data.size > 0) audioChunksRef.current.push(event.data);
       };
       mediaRecorder.onstop = async () => {
+        clearRecordingTimer();
         const { mimeType, extension } = recorderFormatRef.current;
         const chunks = audioChunksRef.current;
         audioChunksRef.current = [];
@@ -360,8 +392,24 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
 
       mediaRecorder.start();
       setRecording(true);
+      clearRecordingTimer();
+      recordingTimerRef.current = setTimeout(() => {
+        recordingTimerRef.current = null;
+        setVoiceNotice('Maximum recording length (60s) reached — transcribing your audio.');
+        setRecording(false);
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+          try {
+            mediaRecorderRef.current.stop();
+          } catch {
+            stopMediaTracks();
+          }
+        } else {
+          stopMediaTracks();
+        }
+      }, MAX_RECORDING_DURATION_MS);
     } catch (err) {
       console.error('Microphone access denied or error:', err);
+      clearRecordingTimer();
       stopMediaTracks();
       if (err.name === 'NotAllowedError' || err.name === 'SecurityError') {
         setError('Microphone access is required for voice typing. Please allow access in your browser settings.');
@@ -372,6 +420,7 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
   };
 
   const stopRecording = () => {
+    clearRecordingTimer();
     if (mediaRecorderRef.current && recording) {
       mediaRecorderRef.current.stop();
       setRecording(false);
@@ -379,16 +428,26 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
   };
 
   const handleVoiceToText = async (audioBlob, fileName) => {
+    if (!audioBlob || audioBlob.size === 0) {
+      setVoiceNotice('No audio was captured — please try speaking again.');
+      return;
+    }
     try {
       setProcessingVoice(true);
-      const response = await voiceService.search(audioBlob, 'en-IN', fileName);
-      const resultData = response.data || response;
-      if (resultData.transcript) {
-        setContent(prev => {
-          const newContent = prev ? prev + ' ' + resultData.transcript : resultData.transcript;
-          return newContent.slice(0, 1000);
-        });
+      const response = await voiceService.search(audioBlob, voiceLang, fileName);
+      const resultData = response?.data || response || {};
+      const transcript = typeof resultData.transcript === 'string'
+        ? resultData.transcript.trim()
+        : '';
+      if (!transcript) {
+        setVoiceNotice("Couldn't hear anything clearly — please try speaking again.");
+        return;
       }
+      setVoiceNotice('');
+      setContent(prev => {
+        const newContent = prev ? prev + ' ' + transcript : transcript;
+        return newContent.slice(0, 1000);
+      });
     } catch (err) {
       console.error('Voice to text failed:', err);
       setError(err.response?.data?.error || 'Voice to text failed. Please try typing.');
@@ -511,29 +570,52 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
 
           {/* Content */}
           <div>
-            <div className="flex items-center justify-between mb-2">
+            <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
               <label htmlFor="doubt-content" className="block text-sm font-semibold text-gray-700 dark:text-gray-300">
                 Describe your doubt <span className="text-red-500">*</span>
               </label>
-              <button
-                type="button"
-                onClick={recording ? stopRecording : startRecording}
-                disabled={processingVoice || loading}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold transition-colors border ${
-                  recording
-                    ? 'bg-red-50 text-red-600 border-red-200 animate-pulse'
-                    : 'bg-gray-100 text-gray-600 border-gray-200 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-700 dark:hover:bg-gray-700'
-                } disabled:opacity-50`}
-              >
-                {processingVoice ? (
-                  <><Loader2 size={12} className="animate-spin" /> Transcribing...</>
-                ) : recording ? (
-                  <><Square size={12} fill="currentColor" /> Listening... Stop</>
-                ) : (
-                  <><Mic size={12} /> Speak</>
-                )}
-              </button>
+              <div className="flex items-center gap-1.5">
+                <select
+                  id="doubt-voice-language"
+                  aria-label="Voice dictation language"
+                  value={voiceLang}
+                  onChange={e => setVoiceLang(e.target.value)}
+                  disabled={recording || processingVoice || loading}
+                  className="px-2 py-1 rounded-full text-xs font-medium bg-gray-100 text-gray-600 border border-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-700 focus:outline-none focus:border-[#7C3AED] disabled:opacity-50"
+                >
+                  {VOICE_LANGUAGE_OPTIONS.map(lang => (
+                    <option key={lang.code} value={lang.code}>{lang.label}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={recording ? stopRecording : startRecording}
+                  disabled={processingVoice || loading}
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold transition-colors border ${
+                    recording
+                      ? 'bg-red-50 text-red-600 border-red-200 animate-pulse'
+                      : 'bg-gray-100 text-gray-600 border-gray-200 hover:bg-gray-200 dark:bg-gray-800 dark:text-gray-300 dark:border-gray-700 dark:hover:bg-gray-700'
+                  } disabled:opacity-50`}
+                >
+                  {processingVoice ? (
+                    <><Loader2 size={12} className="animate-spin" /> Transcribing...</>
+                  ) : recording ? (
+                    <><Square size={12} fill="currentColor" /> Listening... Stop</>
+                  ) : (
+                    <><Mic size={12} /> Speak</>
+                  )}
+                </button>
+              </div>
             </div>
+            {voiceNotice && (
+              <div
+                role="status"
+                className="mb-2 flex items-center gap-1.5 text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl px-3 py-2"
+              >
+                <AlertCircle size={13} className="shrink-0" />
+                <span>{voiceNotice}</span>
+              </div>
+            )}
             <textarea
               id="doubt-content"
               value={content}
