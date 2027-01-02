@@ -1,0 +1,9 @@
+TinyASR WebAssembly Binaries — Apache License 2.0
+
+Files in this directory:
+- tinyasr.wasm (single-threaded WASM SIMD128)
+- tinyasr-relaxed.wasm (single-threaded WASM SIMD128 + Relaxed SIMD)
+- pcm-worklet.js (local 16 kHz mono AudioWorkletProcessor)
+
+Source repository: https://github.com/dkaraush/tinyasr (License: Apache-2.0)
+Model packs (lazy-loaded at runtime, not bundled): https://huggingface.co/TelegramMessenger/TinyASR (License: Apache-2.0)

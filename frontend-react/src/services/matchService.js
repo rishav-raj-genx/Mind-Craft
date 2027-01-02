@@ -38,5 +38,10 @@ export const matchService = {
   getMatchRequests: async (uid) => {
     const response = await api.get(`/match/requests/${uid}`);
     return response.data;
-  }
+  },
+
+  searchByIntent: async (transcript) => {
+    const response = await api.post('/match/intent', { transcript });
+    return response.data;
+  },
 };

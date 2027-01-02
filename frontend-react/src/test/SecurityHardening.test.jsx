@@ -224,29 +224,41 @@ describe('Phase 5 Frontend Security Hardening & Regression Suite', () => {
       value: { getUserMedia: getUserMediaMock },
     });
 
-    class MockMediaRecorder {
-      static isTypeSupported() {
-        return true;
+    globalThis.DecompressionStream = class {};
+    globalThis.AudioContext = class {
+      state = 'running';
+      audioWorklet = { addModule: vi.fn().mockResolvedValue() };
+      createMediaStreamSource = () => ({ connect: vi.fn() });
+      resume = vi.fn().mockResolvedValue();
+      close = vi.fn().mockResolvedValue();
+    };
+    globalThis.AudioWorkletNode = class {
+      port = { onmessage: null };
+      disconnect = vi.fn();
+    };
+    globalThis.Worker = class {
+      onmessage = null;
+      onerror = null;
+      postMessage(msg) {
+        if (msg.type === 'prepare') {
+          queueMicrotask(() => this.onmessage?.({ data: { type: 'ready', packId: msg.packId, cached: true } }));
+        } else if (msg.type === 'start') {
+          queueMicrotask(() => {
+            this.onmessage?.({ data: { type: 'started', gen: msg.gen } });
+            this.onmessage?.({
+              data: { type: 'events', gen: msg.gen, ev: { type: 'commit', words: [{ text: 'Algorithms' }] } },
+            });
+          });
+        } else if (msg.type === 'stop') {
+          queueMicrotask(() => this.onmessage?.({ data: { type: 'stopped', gen: msg.gen } }));
+        }
       }
-      constructor() {
-        this.state = 'inactive';
-        this.mimeType = 'audio/webm';
-        this.ondataavailable = null;
-        this.onstop = null;
-      }
-      start() {
-        this.state = 'recording';
-      }
-      stop() {
-        this.state = 'inactive';
-        if (this.onstop) this.onstop();
-      }
-    }
-    globalThis.MediaRecorder = MockMediaRecorder;
+      terminate() {}
+    };
 
-    let resolveUpload;
-    const voiceSearchMock = vi.fn(
-      () => new Promise((resolve) => { resolveUpload = resolve; }),
+    let resolveIntent;
+    const searchByIntentMock = vi.fn(
+      () => new Promise((resolve) => { resolveIntent = resolve; }),
     );
 
     vi.doMock('../context/AuthContext', () => ({
@@ -259,8 +271,8 @@ describe('Phase 5 Frontend Security Hardening & Regression Suite', () => {
       useSearchUsers: () => ({ data: { data: [] }, isLoading: false }),
       useFollowUser: () => ({ mutateAsync: vi.fn() }),
     }));
-    vi.doMock('../services/voiceService', () => ({
-      voiceService: { search: voiceSearchMock },
+    vi.doMock('../services/matchService', () => ({
+      matchService: { searchByIntent: searchByIntentMock },
     }));
     vi.doMock('react-force-graph-2d', () => ({
       default: () => null,
@@ -287,7 +299,10 @@ describe('Phase 5 Frontend Security Hardening & Regression Suite', () => {
     fireEvent.click(screen.getByRole('button', { name: /Stop voice recording/i }));
     expect(trackStop).toHaveBeenCalledTimes(1);
 
-    resolveUpload({ data: { transcript: 'Algorithms', detectedSkill: 'Algorithms', matches: [] } });
+    await waitFor(() => {
+      expect(searchByIntentMock).toHaveBeenCalledWith('Algorithms');
+    });
+    resolveIntent({ data: { transcript: 'Algorithms', detectedSkill: 'Algorithms', matches: [] } });
     await waitFor(() => {
       expect(screen.getByText('Detected: Algorithms')).toBeInTheDocument();
     });
@@ -299,7 +314,7 @@ describe('Phase 5 Frontend Security Hardening & Regression Suite', () => {
 
     unmount();
     expect(trackStop).toHaveBeenCalledTimes(2);
-    expect(voiceSearchMock).toHaveBeenCalledTimes(1);
+    expect(searchByIntentMock).toHaveBeenCalledTimes(1);
   });
 
   it('enforces all required HTTP security headers and CSP in vercel.json', () => {
@@ -321,6 +336,12 @@ describe('Phase 5 Frontend Security Hardening & Regression Suite', () => {
 
     const csp = headers['Content-Security-Policy'];
     expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("'wasm-unsafe-eval'");
+    expect(csp).not.toContain("'unsafe-eval'");
+    expect(csp).toContain("worker-src 'self' blob:");
+    expect(csp).toContain('https://huggingface.co');
+    expect(csp).toContain('https://*.hf.co');
+    expect(headers['Cross-Origin-Embedder-Policy']).toBeUndefined();
     expect(csp).toContain("object-src 'none'");
     expect(csp).toContain("base-uri 'self'");
     expect(csp).toContain("frame-ancestors 'none'");

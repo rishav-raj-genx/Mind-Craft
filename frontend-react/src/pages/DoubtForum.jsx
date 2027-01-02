@@ -12,7 +12,8 @@ import {
   useToggleDoubtUpvote,
   useAcceptAnswer,
 } from '../hooks/useDoubtForum';
-import { voiceService } from '../services/voiceService';
+import { useVoiceInput } from '../hooks/useVoiceInput';
+import { VOICE_LANGUAGE_OPTIONS } from '../config/voiceModels';
 import { useDebounce } from '../hooks/useDebounce';
 import { Plus, MessageCircle, X, ChevronUp, Send, Tag, Loader2, AlertCircle, Clock, Eye, CheckCircle2, Sparkles, Image as ImageIcon, ChevronLeft, ChevronRight, Mic, Square, Search } from 'lucide-react';
 import { getAvatarUrl } from '../utils/avatar';
@@ -39,38 +40,6 @@ const sanitizeAndFormatMarkdown = (content) => {
     ALLOWED_TAGS: ['em', 'strong', 'code', 'pre', 'br'],
     ALLOWED_ATTR: ['class'],
   });
-};
-
-const RECORDER_MIME_OPTIONS = [
-  { mimeType: 'audio/webm;codecs=opus', extension: 'webm' },
-  { mimeType: 'audio/webm', extension: 'webm' },
-  { mimeType: 'audio/mp4', extension: 'm4a' },
-  { mimeType: 'audio/ogg;codecs=opus', extension: 'ogg' },
-  { mimeType: '', extension: 'webm' },
-];
-
-const MAX_RECORDING_DURATION_MS = 60_000;
-
-// Matches SUPPORTED_LANGUAGES in backend/src/services/sarvamAI.js
-const VOICE_LANGUAGE_OPTIONS = [
-  { code: 'en-IN', label: 'English (India)' },
-  { code: 'hi-IN', label: 'Hindi' },
-  { code: 'ta-IN', label: 'Tamil' },
-  { code: 'te-IN', label: 'Telugu' },
-  { code: 'bn-IN', label: 'Bengali' },
-  { code: 'kn-IN', label: 'Kannada' },
-  { code: 'mr-IN', label: 'Marathi' },
-  { code: 'gu-IN', label: 'Gujarati' },
-  { code: 'ml-IN', label: 'Malayalam' },
-  { code: 'pa-IN', label: 'Punjabi' },
-  { code: 'or-IN', label: 'Odia' },
-  { code: 'as-IN', label: 'Assamese' },
-  { code: 'ur-IN', label: 'Urdu' },
-];
-
-const getSupportedRecorderFormat = () => {
-  if (typeof MediaRecorder === 'undefined') return null;
-  return RECORDER_MIME_OPTIONS.find(({ mimeType }) => !mimeType || MediaRecorder.isTypeSupported(mimeType));
 };
 
 const TAGS = ['#DSA', '#Math', '#Physics', '#Economics', '#Web Dev', '#Python', '#ML', '#Other'];
@@ -112,10 +81,10 @@ const AIAssistHint = ({ hint, status, error }) => {
   const normalizedStatus = String(status || '').toLowerCase();
   const message = hint || (
     normalizedStatus === 'failed'
-      ? (error || 'AI Assist could not generate a Sarvam study hint for this doubt yet.')
+      ? (error || 'AI Assist could not generate an AI study hint for this doubt yet.')
       : normalizedStatus === 'pending'
-        ? 'AI Assist is generating a Sarvam study hint...'
-        : 'AI Assist is waiting for the Sarvam study hint.'
+        ? 'AI Assist is generating an AI study hint...'
+        : 'AI Assist is waiting for the AI study hint.'
   );
 
   return (
@@ -261,52 +230,33 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
   const [error, setError] = useState('');
   const imagesRef = useRef([]);
 
-  const [recording, setRecording] = useState(false);
-  const [processingVoice, setProcessingVoice] = useState(false);
   const [voiceLang, setVoiceLang] = useState('en-IN');
-  const [voiceNotice, setVoiceNotice] = useState('');
-  const mediaRecorderRef = useRef(null);
-  const audioChunksRef = useRef([]);
-  const streamRef = useRef(null);
-  const recordingTimerRef = useRef(null);
-  const recorderFormatRef = useRef({ mimeType: 'audio/webm', extension: 'webm' });
-  const isUnmountingRef = useRef(false);
 
-  const clearRecordingTimer = () => {
-    if (recordingTimerRef.current !== null) {
-      clearTimeout(recordingTimerRef.current);
-      recordingTimerRef.current = null;
-    }
-  };
-
-  const stopMediaTracks = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
-  };
+  const voice = useVoiceInput({
+    languageCode: voiceLang,
+    onTranscript: (transcript) => {
+      const clean = String(transcript || '').trim();
+      if (!clean) return;
+      setContent((prev) => {
+        const next = prev ? `${prev} ${clean}` : clean;
+        return next.slice(0, 1000);
+      });
+    },
+  });
+  const recording = voice.isListening;
+  const processingVoice = voice.isProcessing;
+  const voiceNotice = voice.notice;
+  const displayedError = error || voice.error;
 
   const titleRef = useRef(null);
   const imageInputRef = useRef(null);
 
   useEffect(() => {
-    isUnmountingRef.current = false;
     setTimeout(() => titleRef.current?.focus(), 100);
     // Lock body scroll
     document.body.style.overflow = 'hidden';
     return () => {
-      isUnmountingRef.current = true;
-      clearRecordingTimer();
       document.body.style.overflow = '';
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        try {
-          mediaRecorderRef.current.stop();
-        } catch {
-          // Ignore recorder stop errors during unmount
-        }
-      }
-      audioChunksRef.current = [];
-      stopMediaTracks();
       imagesRef.current.forEach((img) => {
         if (img.previewUrl) URL.revokeObjectURL(img.previewUrl);
       });
@@ -352,119 +302,13 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
     }
   };
 
-  const startRecording = async () => {
-    try {
-      setError('');
-      setVoiceNotice('');
-      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-        setError('Voice typing is not supported in this browser. Please use Chrome, Edge, or Safari 14.1+.');
-        return;
-      }
-      const recorderFormat = getSupportedRecorderFormat();
-      if (!recorderFormat) {
-        setError('This browser cannot record a supported audio format. Please try Chrome or Edge.');
-        return;
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (isUnmountingRef.current) {
-        stream.getTracks().forEach((track) => track.stop());
-        return;
-      }
-      const options = recorderFormat.mimeType ? { mimeType: recorderFormat.mimeType } : undefined;
-      const mediaRecorder = new MediaRecorder(stream, options);
-      mediaRecorderRef.current = mediaRecorder;
-      streamRef.current = stream;
-      recorderFormatRef.current = {
-        mimeType: mediaRecorder.mimeType || recorderFormat.mimeType || 'audio/webm',
-        extension: recorderFormat.extension,
-      };
-      audioChunksRef.current = [];
-
-      mediaRecorder.ondataavailable = (event) => {
-        if (event.data.size > 0) audioChunksRef.current.push(event.data);
-      };
-      mediaRecorder.onstop = async () => {
-        clearRecordingTimer();
-        const { mimeType, extension } = recorderFormatRef.current;
-        const chunks = audioChunksRef.current;
-        audioChunksRef.current = [];
-        stopMediaTracks();
-        if (isUnmountingRef.current) return;
-        const audioBlob = new Blob(chunks, { type: mimeType });
-        await handleVoiceToText(audioBlob, `doubt-voice.${extension}`);
-      };
-
-      mediaRecorder.start();
-      setRecording(true);
-      clearRecordingTimer();
-      recordingTimerRef.current = setTimeout(() => {
-        recordingTimerRef.current = null;
-        setVoiceNotice('Maximum recording length (60s) reached — transcribing your audio.');
-        setRecording(false);
-        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-          try {
-            mediaRecorderRef.current.stop();
-          } catch {
-            stopMediaTracks();
-          }
-        } else {
-          stopMediaTracks();
-        }
-      }, MAX_RECORDING_DURATION_MS);
-    } catch (err) {
-      console.error('Microphone access denied or error:', err);
-      clearRecordingTimer();
-      stopMediaTracks();
-      if (err.name === 'NotAllowedError' || err.name === 'SecurityError') {
-        setError('Microphone access is required for voice typing. Please allow access in your browser settings.');
-      } else {
-        setError('Microphone access failed: ' + err.message);
-      }
-    }
+  const startRecording = () => {
+    setError('');
+    voice.clearMessages();
+    return voice.start();
   };
 
-  const stopRecording = () => {
-    clearRecordingTimer();
-    const recorder = mediaRecorderRef.current;
-    if (recorder && recorder.state !== 'inactive') {
-      try {
-        recorder.stop();
-      } catch {
-        stopMediaTracks();
-      }
-    }
-    setRecording(false);
-  };
-
-  const handleVoiceToText = async (audioBlob, fileName) => {
-    if (!audioBlob || audioBlob.size === 0) {
-      setVoiceNotice('No audio was captured — please try speaking again.');
-      return;
-    }
-    try {
-      setProcessingVoice(true);
-      const response = await voiceService.search(audioBlob, voiceLang, fileName);
-      const resultData = response?.data || response || {};
-      const transcript = typeof resultData.transcript === 'string'
-        ? resultData.transcript.trim()
-        : '';
-      if (!transcript) {
-        setVoiceNotice("Couldn't hear anything clearly — please try speaking again.");
-        return;
-      }
-      setVoiceNotice('');
-      setContent(prev => {
-        const newContent = prev ? prev + ' ' + transcript : transcript;
-        return newContent.slice(0, 1000);
-      });
-    } catch (err) {
-      console.error('Voice to text failed:', err);
-      setVoiceNotice('');
-      setError(err.response?.data?.error || 'Voice to text failed. Please try typing.');
-    } finally {
-      setProcessingVoice(false);
-    }
-  };
+  const stopRecording = () => voice.stop();
 
   const removeImage = (id) => {
     setImages(prev => {
@@ -617,6 +461,20 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
                 </button>
               </div>
             </div>
+            {voice.isModelDownloading && (
+              <div className="mb-2 rounded-xl bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 px-3 py-2" role="status" aria-live="polite">
+                <div className="flex items-center justify-between text-xs text-gray-600 dark:text-gray-300 mb-1">
+                  <span>Downloading voice model (one-time)...</span>
+                  <span>{voice.downloadProgress}%</span>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-gray-200 dark:bg-gray-700 overflow-hidden">
+                  <div
+                    className="h-full bg-[#7C3AED] transition-all duration-200"
+                    style={{ width: `${Math.max(4, voice.downloadProgress)}%` }}
+                  />
+                </div>
+              </div>
+            )}
             {voiceNotice && (
               <div
                 role="status"
@@ -684,10 +542,10 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
           </div>
 
           {/* Error */}
-          {error && (
+          {displayedError && (
             <div className="flex items-center gap-2 text-red-500 text-sm bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl px-4 py-3">
               <AlertCircle size={16} className="shrink-0" />
-              {error}
+              {displayedError}
             </div>
           )}
 

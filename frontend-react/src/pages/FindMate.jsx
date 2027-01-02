@@ -7,7 +7,8 @@ import {
   useSearchUsers,
   useFollowUser,
 } from '../hooks/usePeerMatches';
-import { voiceService } from '../services/voiceService';
+import { useVoiceInput } from '../hooks/useVoiceInput';
+import { FIND_MATE_LANGUAGE_OPTIONS } from '../config/voiceModels';
 import { chatService } from '../services/chatService';
 import { matchService } from '../services/matchService';
 import { Search, Mic, MapPin, Star, Square, X, Globe, Loader2, MessageSquare, GitBranch, ChevronDown, ChevronUp, SlidersHorizontal, UserPlus, Check } from 'lucide-react';
@@ -16,37 +17,11 @@ import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import ForceGraph2D from 'react-force-graph-2d';
 import { useDebounce } from '../hooks/useDebounce';
-const LANGUAGE_OPTIONS = [
-  { code: 'en-IN', label: 'English' },
-  { code: 'hi-IN', label: 'Hindi' },
-  { code: 'ta-IN', label: 'Tamil' },
-  { code: 'te-IN', label: 'Telugu' },
-  { code: 'kn-IN', label: 'Kannada' },
-  { code: 'ml-IN', label: 'Malayalam' },
-  { code: 'mr-IN', label: 'Marathi' },
-  { code: 'bn-IN', label: 'Bengali' },
-  { code: 'gu-IN', label: 'Gujarati' },
-  { code: 'pa-IN', label: 'Punjabi' },
-];
-
 const SORT_OPTIONS = [
   { value: 'relevance', label: 'Relevance' },
   { value: 'rating', label: 'Highest Rating' },
   { value: 'name', label: 'Name (A–Z)' },
 ];
-
-const RECORDER_MIME_OPTIONS = [
-  { mimeType: 'audio/webm;codecs=opus', extension: 'webm' },
-  { mimeType: 'audio/webm', extension: 'webm' },
-  { mimeType: 'audio/mp4', extension: 'm4a' },
-  { mimeType: 'audio/ogg;codecs=opus', extension: 'ogg' },
-  { mimeType: '', extension: 'webm' },
-];
-
-const getSupportedRecorderFormat = () => {
-  if (typeof MediaRecorder === 'undefined') return null;
-  return RECORDER_MIME_OPTIONS.find(({ mimeType }) => !mimeType || MediaRecorder.isTypeSupported(mimeType));
-};
 
 const normalizeMate = (record) => {
   const user = record?.tutor || record?.user || record || {};
@@ -483,7 +458,6 @@ const FindMate = () => {
   const navigate = useNavigate();
   const [allMatches, setAllMatches] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [recording, setRecording] = useState(false);
   const [voiceResult, setVoiceResult] = useState(null);
   const [selectedLang, setSelectedLang] = useState('en-IN');
   const [searchText, setSearchText] = useState('');
@@ -512,11 +486,6 @@ const FindMate = () => {
   const [statusMessage, setStatusMessage] = useState(null);
   const [loadingMore, setLoadingMore] = useState(false);
 
-  const mediaRecorderRef = useRef(null);
-  const audioChunksRef = useRef([]);
-  const streamRef = useRef(null);
-  const recorderFormatRef = useRef({ mimeType: 'audio/webm', extension: 'webm' });
-  const isUnmountingRef = useRef(false);
   const statusTimeoutRef = useRef(null);
 
   const showStatus = (text, tone = 'success') => {
@@ -525,28 +494,8 @@ const FindMate = () => {
     statusTimeoutRef.current = setTimeout(() => setStatusMessage(null), 4000);
   };
 
-  const stopMediaTracks = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
-  };
-
-  useEffect(() => {
-    isUnmountingRef.current = false;
-    return () => {
-      isUnmountingRef.current = true;
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        try {
-          mediaRecorderRef.current.stop();
-        } catch {
-          // Ignore recorder stop errors during unmount
-        }
-      }
-      audioChunksRef.current = [];
-      if (statusTimeoutRef.current) clearTimeout(statusTimeoutRef.current);
-      stopMediaTracks();
-    };
+  useEffect(() => () => {
+    if (statusTimeoutRef.current) clearTimeout(statusTimeoutRef.current);
   }, []);
 
   const currentUid = currentUser?.uid || currentUser?.id;
@@ -619,92 +568,48 @@ const FindMate = () => {
     return filtered;
   }, [sourceMatches, appliedFilters]);
 
-  const startRecording = async () => {
-    try {
-      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-        showStatus('Voice search is not supported in this browser. Please use Chrome, Edge, or Safari 14.1+.', 'error');
-        return;
-      }
-      const recorderFormat = getSupportedRecorderFormat();
-      if (!recorderFormat) {
-        showStatus('This browser cannot record a supported audio format. Please try Chrome or Edge.', 'error');
-        return;
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const options = recorderFormat.mimeType ? { mimeType: recorderFormat.mimeType } : undefined;
-      const mediaRecorder = new MediaRecorder(stream, options);
-      mediaRecorderRef.current = mediaRecorder;
-      streamRef.current = stream;
-      recorderFormatRef.current = {
-        mimeType: mediaRecorder.mimeType || recorderFormat.mimeType || 'audio/webm',
-        extension: recorderFormat.extension,
-      };
-      audioChunksRef.current = [];
+  const handleVoiceIntentSearch = async (rawTranscript) => {
+    const cleanTranscript = String(rawTranscript || '').trim();
+    if (!cleanTranscript) return;
 
-      mediaRecorder.ondataavailable = (event) => {
-        if (event.data.size > 0) audioChunksRef.current.push(event.data);
-      };
-      mediaRecorder.onstop = async () => {
-        const { mimeType, extension } = recorderFormatRef.current;
-        const chunks = audioChunksRef.current;
-        audioChunksRef.current = [];
-        stopMediaTracks();
-        if (isUnmountingRef.current) return;
-        const audioBlob = new Blob(chunks, { type: mimeType });
-        await handleVoiceSearch(audioBlob, `voice-search.${extension}`);
-      };
+    setSearchSource('voice');
+    setSubmittedQuery('');
+    setSearchText(cleanTranscript);
 
-      mediaRecorder.start();
-      setRecording(true);
-    } catch (err) {
-      console.error('Microphone access denied or error:', err);
-      stopMediaTracks();
-      if (err.name === 'NotAllowedError' || err.name === 'SecurityError') {
-        showStatus('Microphone access is required for voice search. Please allow access in your browser settings.', 'error');
-      } else {
-        showStatus('Microphone access failed: ' + err.message, 'error');
-      }
-    }
-  };
-
-  const stopRecording = () => {
-    if (mediaRecorderRef.current && recording) {
-      mediaRecorderRef.current.stop();
-      setRecording(false);
-    }
-  };
-
-  const handleVoiceSearch = async (audioBlob, fileName) => {
     try {
       setLoading(true);
-      const response = await voiceService.search(audioBlob, selectedLang, fileName);
-      const resultData = response.data || response;
+      const response = await matchService.searchByIntent(cleanTranscript);
+      const resultData = response?.data || response || {};
 
       setVoiceResult({
-        text: resultData.transcript || '',
+        text: resultData.transcript || cleanTranscript,
         skill: resultData.detectedSkill || '',
         confidence: resultData.confidence || 0,
-        language: resultData.language || '',
       });
 
-      const transcript = resultData.transcript || '';
-      setSearchSource('voice');
-      setSubmittedQuery('');
-      setSearchText(transcript);
-
-      if (transcript || resultData.detectedSkill) {
-        const normalized = (resultData.matches || []).map(normalizeMate);
-        setAllMatches(normalized);
-      } else {
-        setAllMatches([]);
-      }
+      const normalized = (resultData.matches || []).map(normalizeMate);
+      setAllMatches(normalized);
     } catch (err) {
-      console.error('Voice search failed:', err);
-      showStatus(err.response?.data?.error || 'Voice search failed. Please try again or use text search.', 'error');
+      console.error('Voice intent search failed:', err);
+      setVoiceResult({ text: cleanTranscript, skill: '', confidence: 0 });
+      showStatus(err.response?.data?.error || 'Voice search failed. Please edit the query or try text search.', 'error');
     } finally {
       setLoading(false);
     }
   };
+
+  const voice = useVoiceInput({
+    languageCode: selectedLang,
+    onTranscript: handleVoiceIntentSearch,
+  });
+  const recording = voice.isListening;
+  const activeStatusMessage = statusMessage || (voice.error ? { text: voice.error, tone: 'error' } : null);
+
+  const startRecording = () => {
+    voice.clearMessages();
+    return voice.start();
+  };
+  const stopRecording = () => voice.stop();
 
   const handleTextSearch = async (e, textParam) => {
     e?.preventDefault();
@@ -856,19 +761,22 @@ const FindMate = () => {
         </div>
       </header>
 
-      {statusMessage && (
+      {activeStatusMessage && (
         <div
-          role={statusMessage.tone === 'error' ? 'alert' : 'status'}
+          role={activeStatusMessage.tone === 'error' ? 'alert' : 'status'}
           className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-sm font-medium ${
-            statusMessage.tone === 'error'
+            activeStatusMessage.tone === 'error'
               ? 'bg-red-50 dark:bg-red-900/20 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300'
               : 'bg-[#DCFD8B]/20 dark:bg-[#DCFD8B]/10 border-[#DCFD8B]/50 text-[#3a4d00] dark:text-[#DCFD8B]'
           }`}
         >
-          <span>{statusMessage.text}</span>
+          <span>{activeStatusMessage.text}</span>
           <button
             type="button"
-            onClick={() => setStatusMessage(null)}
+            onClick={() => {
+              setStatusMessage(null);
+              voice.clearMessages();
+            }}
             aria-label="Dismiss message"
             className="shrink-0 opacity-70 hover:opacity-100"
           >
@@ -889,8 +797,8 @@ const FindMate = () => {
             onChange={(e) => setSelectedLang(e.target.value)}
             className="bg-gray-100 dark:bg-surface-raised border border-gray-200 dark:border-outline-variant rounded-full px-3 py-1 text-xs font-label-md text-gray-700 dark:text-on-surface focus:outline-none focus:border-success-lime"
           >
-            {LANGUAGE_OPTIONS.map(lang => (
-              <option key={lang.code} value={lang.code}>{lang.label}</option>
+            {FIND_MATE_LANGUAGE_OPTIONS.map(lang => (
+              <option key={lang.code} value={lang.code}>{lang.shortLabel}</option>
             ))}
           </select>
         </div>
@@ -913,11 +821,42 @@ const FindMate = () => {
         </motion.button>
 
         <p className="font-label-md text-xs text-gray-500 dark:text-on-surface-variant text-center">
-          {recording ? "Listening... Tap to stop" : "Tap to speak (e.g. 'I need help with Data Structures')"}
+          {voice.isModelDownloading
+            ? `Downloading voice pack (${voice.downloadProgress}%)...`
+            : voice.isProcessing
+              ? 'Finishing transcript...'
+              : recording
+                ? 'Listening... Tap to stop'
+                : "Tap to speak (e.g. 'I need help with Data Structures')"}
         </p>
+        {voice.isModelDownloading && (
+          <div className="w-full max-w-xs" role="status" aria-live="polite">
+            <div className="h-2 w-full rounded-full bg-gray-200 dark:bg-surface-raised overflow-hidden">
+              <div
+                className="h-full bg-success-lime transition-all duration-200"
+                style={{ width: `${Math.max(4, voice.downloadProgress)}%` }}
+              />
+            </div>
+            <p className="text-[11px] text-gray-500 dark:text-on-surface-variant text-center mt-1">
+              One-time on-device download — cached for future use
+            </p>
+          </div>
+        )}
+        {voice.notice && !voice.isModelDownloading && (
+          <p role="status" className="text-xs text-amber-700 dark:text-amber-300 text-center">
+            {voice.notice}
+          </p>
+        )}
         {voiceResult && (
           <div className="w-full rounded-2xl bg-gray-50 dark:bg-surface-raised border border-gray-200 dark:border-outline-variant p-3 text-sm">
-            <p className="text-gray-500 dark:text-on-surface-variant">Heard</p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-gray-500 dark:text-on-surface-variant">Heard (editable in search bar)</p>
+              {voice.engine && (
+                <span className="text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-full bg-gray-200/80 dark:bg-surface-container text-gray-600 dark:text-on-surface-variant">
+                  {voice.engine === 'tinyasr' ? 'On-device' : 'Browser speech'}
+                </span>
+              )}
+            </div>
             <p className="font-semibold text-gray-900 dark:text-on-surface mt-1">{voiceResult.text || voiceResult.skill || 'No transcript returned'}</p>
             {!!voiceResult.skill && <p className="text-green-700 dark:text-success-lime mt-1">Detected: {voiceResult.skill}</p>}
           </div>

@@ -24,8 +24,22 @@ vi.mock('../hooks/useDoubtForum', () => ({
   useAcceptAnswer: vi.fn(),
 }));
 
-vi.mock('../services/voiceService', () => ({
-  voiceService: { search: vi.fn() },
+vi.mock('../hooks/useVoiceInput', () => ({
+  useVoiceInput: () => ({
+    start: vi.fn(),
+    stop: vi.fn(),
+    cancel: vi.fn(),
+    isListening: false,
+    isProcessing: false,
+    isModelDownloading: false,
+    downloadProgress: 0,
+    isModelCached: false,
+    engine: null,
+    transcript: '',
+    error: '',
+    notice: '',
+    clearMessages: vi.fn(),
+  }),
 }));
 
 const LocationDisplay = () => {
