@@ -31,6 +31,7 @@
   "license": "MIT",
   "dependencies": {
     "@clerk/express": "^2.1.88",
+    "@google/genai": "^2.32.0",
     "@prisma/client": "^6.19.3",
     "@socket.io/redis-adapter": "^8.3.0",
     "axios": "^1.21.1",

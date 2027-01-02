@@ -1,20 +1,43 @@
 const sleep = (milliseconds) => new Promise(resolve => setTimeout(resolve, milliseconds));
 
-const getProviderStatus = (error) => error?.providerStatus || error?.response?.status || error?.statusCode || null;
+const getProviderStatus = (error) => {
+  const raw = error?.providerStatus ?? error?.status ?? error?.response?.status ?? error?.statusCode ?? null;
+  const numeric = Number(raw);
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : null;
+};
+
+const isTimeoutCode = (error) => (
+  error?.code === 'PROVIDER_TIMEOUT'
+  || error?.code === 'SARVAM_TIMEOUT'
+  || error?.code === 'ECONNABORTED'
+  || error?.code === 'ETIMEDOUT'
+  || error?.name === 'AbortError'
+  || error?.cause?.name === 'AbortError'
+);
 
 const isRetryableError = (error) => {
   const status = getProviderStatus(error);
-  // Do NOT retry permanent 4xx client errors (bad request, auth failure, forbidden, payload too large)
-  if (status && [400, 401, 403, 413].includes(Number(status))) {
+  // Do NOT retry permanent 4xx client errors (bad request, auth failure, forbidden, not found, payload too large)
+  if (status && [400, 401, 403, 404, 413, 415].includes(status)) {
     return false;
   }
   if (status && status >= 400 && status < 500 && status !== 408 && status !== 429) {
     return false;
   }
-  if (error?.code === 'SARVAM_TIMEOUT' || error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT') {
+  if (isTimeoutCode(error)) {
     return true;
   }
-  if (!status) return Boolean(error?.request || error?.code === 'ERR_NETWORK');
+  if (!status) {
+    const code = error?.code || error?.cause?.code || '';
+    const msg = String(error?.message || '').toLowerCase();
+    return Boolean(
+      error?.request
+      || code === 'ERR_NETWORK'
+      || code === 'ECONNRESET'
+      || code === 'UND_ERR_CONNECT_TIMEOUT'
+      || msg.includes('fetch failed'),
+    );
+  }
   return status === 408 || status === 429 || status >= 500;
 };
 
@@ -23,10 +46,9 @@ const normalizeProviderError = (error, {
   operation = 'request',
 } = {}) => {
   const status = getProviderStatus(error);
-  const timedOut = error?.code === 'ECONNABORTED'
-    || error?.code === 'ETIMEDOUT'
-    || error?.code === 'SARVAM_TIMEOUT'
-    || error?.message?.toLowerCase().includes('timeout');
+  const timedOut = isTimeoutCode(error)
+    || Boolean(error?.message?.toLowerCase().includes('timeout'))
+    || Boolean(error?.message?.toLowerCase().includes('timed out'));
   const responseBody = error?.response?.data;
   const providerMessage = responseBody?.message || responseBody?.error;
 
@@ -41,7 +63,7 @@ const normalizeProviderError = (error, {
   normalized.statusCode = timedOut ? 504 : (status >= 500 || !status ? 503 : status);
   normalized.providerStatus = status;
   normalized.retryable = isRetryableError(error);
-  normalized.code = timedOut ? 'SARVAM_TIMEOUT' : (error?.code || `SARVAM_HTTP_${status || 'NETWORK'}`);
+  normalized.code = timedOut ? 'PROVIDER_TIMEOUT' : (error?.code || `PROVIDER_HTTP_${status || 'NETWORK'}`);
   normalized.cause = error;
   return normalized;
 };
@@ -80,9 +102,7 @@ async function requestWithRetry(operation, options = {}) {
   throw lastError;
 }
 
-const isTimeoutError = (error) => error?.code === 'SARVAM_TIMEOUT'
-  || error?.code === 'ECONNABORTED'
-  || error?.code === 'ETIMEDOUT';
+const isTimeoutError = (error) => isTimeoutCode(error);
 
 const withAxiosTimeout = (config, timeoutMs) => ({
   ...config,

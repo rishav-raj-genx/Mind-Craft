@@ -15,6 +15,10 @@ jest.mock('../src/config/redis', () => ({
   closeRedis: jest.fn().mockResolvedValue(),
 }));
 
+jest.mock('../src/services/aiHintService', () => ({
+  generateStudyHint: jest.fn().mockResolvedValue({ hint: 'Study hint' }),
+}));
+
 jest.mock('../src/services/sarvamAI', () => ({
   transcribeAudio: jest.fn().mockResolvedValue({ transcript: 'algorithms' }),
   generateStudyHint: jest.fn().mockResolvedValue({ hint: 'Study hint' }),

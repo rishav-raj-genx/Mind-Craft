@@ -52,7 +52,7 @@ jest.mock('../src/services/chatService', () => ({
   broadcastToGlobal: jest.fn(),
 }));
 
-jest.mock('../src/services/sarvamAI', () => ({
+jest.mock('../src/services/aiHintService', () => ({
   generateStudyHint: jest.fn().mockResolvedValue({ hint: 'Test hint' }),
 }));
 

@@ -275,6 +275,8 @@ app.post('/api/match/accept', matchActionLimiter);
 app.post('/api/matches/accept', matchActionLimiter);
 app.post('/api/match/decline', matchActionLimiter);
 app.post('/api/matches/decline', matchActionLimiter);
+app.post('/api/match/intent', matchActionLimiter);
+app.post('/api/matches/intent', matchActionLimiter);
 app.use('/api/match', matchRoutes);
 app.use('/api/matches', matchRoutes);
 app.use('/api/voice-search', strictLimiter, voiceSearchRoutes);

@@ -77,7 +77,7 @@ jest.mock('../src/services/matchingEngine', () => ({
   findAnyMatches: jest.fn().mockResolvedValue([]),
 }));
 
-jest.mock('../src/services/sarvamAI', () => ({
+jest.mock('../src/services/aiHintService', () => ({
   generateStudyHint: jest.fn().mockResolvedValue({ hint: 'Hint' }),
 }));
 
