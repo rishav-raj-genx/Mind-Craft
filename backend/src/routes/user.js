@@ -20,6 +20,7 @@ const { calculateStreak, recordCheckIn } = require('../services/streakCalculator
 const { getIstDateKey, toIstActivityDate } = require('../utils/istDate');
 const { evaluateAndPersistBadges } = require('../services/badgeCalculator');
 const { getPagination } = require('../utils/pagination');
+const { pickSocialHandles, formatSocialHandles } = require('../utils/socialHandles');
 
 const PROFILE_INCLUDE = {
   college: true,
@@ -422,6 +423,7 @@ function normalizeUser(u, { includePrivate = false } = {}) {
     department: u.department?.name || '',
     departmentId: u.departmentId || null,
     year: u.year || '',
+    ...formatSocialHandles(u),
     averageRating: Number(u.averageRating) || 0,
     totalSessions: u.totalSessions || 0,
     mind_tokens: u.mindTokens || 0,
@@ -511,6 +513,7 @@ router.post('/register', requireClerkAuth, async (req, res, next) => {
         year: year ? String(year) : (existing?.year || ''),
         latitude: latitude !== undefined ? Number(latitude) : (existing?.latitude || 0),
         longitude: longitude !== undefined ? Number(longitude) : (existing?.longitude || 0),
+        ...pickSocialHandles(req.body),
         currentStreak: Math.max(existing?.currentStreak || 0, 1),
         longestStreak: Math.max(existing?.longestStreak || 0, 1),
         totalActiveDays: Math.max(existing?.totalActiveDays || 0, 1),
@@ -624,6 +627,7 @@ router.post('/sync', requireClerkAuth, async (req, res, next) => {
         ...(year !== undefined ? { year: String(year) } : {}),
         ...(latitude !== undefined ? { latitude: Number(latitude) } : {}),
         ...(longitude !== undefined ? { longitude: Number(longitude) } : {}),
+        ...pickSocialHandles(req.body),
         profileComplete: hasProfileFields,
       };
 
@@ -703,6 +707,7 @@ async function handleProfileUpdate(targetUser, payload) {
     ...(gender !== undefined ? { gender } : {}),
     ...(latitude !== undefined ? { latitude: Number(latitude) } : {}),
     ...(longitude !== undefined ? { longitude: Number(longitude) } : {}),
+    ...pickSocialHandles(payload),
     profileComplete: true,
   };
 

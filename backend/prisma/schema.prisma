@@ -84,6 +84,11 @@ model User {
   latitude           Decimal?  @db.Decimal(9, 6)
   longitude          Decimal?  @db.Decimal(9, 6)
   lastLocationUpdate DateTime?
+  linkedinUsername   String?
+  githubUsername     String?
+  leetcodeUsername   String?
+  codeforcesUsername String?
+  codechefUsername   String?
   averageRating      Decimal   @default(0) @db.Decimal(3, 2)
   totalSessions      Int       @default(0)
   mindTokens         Int       @default(0)
