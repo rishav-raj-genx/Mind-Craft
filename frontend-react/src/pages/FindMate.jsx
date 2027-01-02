@@ -486,7 +486,13 @@ const FindMate = () => {
   const [statusMessage, setStatusMessage] = useState(null);
   const [loadingMore, setLoadingMore] = useState(false);
 
+  const voiceRequestIdRef = useRef(0);
   const statusTimeoutRef = useRef(null);
+
+  const invalidateVoiceSearch = () => {
+    voiceRequestIdRef.current += 1;
+    setLoading(false);
+  };
 
   const showStatus = (text, tone = 'success') => {
     clearTimeout(statusTimeoutRef.current);
@@ -495,6 +501,7 @@ const FindMate = () => {
   };
 
   useEffect(() => () => {
+    voiceRequestIdRef.current += 1;
     if (statusTimeoutRef.current) clearTimeout(statusTimeoutRef.current);
   }, []);
 
@@ -571,6 +578,8 @@ const FindMate = () => {
   const handleVoiceIntentSearch = async (rawTranscript) => {
     const cleanTranscript = String(rawTranscript || '').trim();
     if (!cleanTranscript) return;
+    const requestId = ++voiceRequestIdRef.current;
+    const isCurrentRequest = () => requestId === voiceRequestIdRef.current;
 
     setSearchSource('voice');
     setSubmittedQuery('');
@@ -579,6 +588,7 @@ const FindMate = () => {
     try {
       setLoading(true);
       const response = await matchService.searchByIntent(cleanTranscript);
+      if (!isCurrentRequest()) return;
       const resultData = response?.data || response || {};
 
       setVoiceResult({
@@ -590,11 +600,12 @@ const FindMate = () => {
       const normalized = (resultData.matches || []).map(normalizeMate);
       setAllMatches(normalized);
     } catch (err) {
+      if (!isCurrentRequest()) return;
       console.error('Voice intent search failed:', err);
       setVoiceResult({ text: cleanTranscript, skill: '', confidence: 0 });
       showStatus(err.response?.data?.error || 'Voice search failed. Please edit the query or try text search.', 'error');
     } finally {
-      setLoading(false);
+      if (isCurrentRequest()) setLoading(false);
     }
   };
 
@@ -613,6 +624,7 @@ const FindMate = () => {
 
   const handleTextSearch = async (e, textParam) => {
     e?.preventDefault();
+    invalidateVoiceSearch();
     const query = (textParam !== undefined ? textParam : searchText).trim();
     try {
       setLoading(true);
@@ -697,6 +709,7 @@ const FindMate = () => {
   };
 
   const resetVoiceResults = () => {
+    invalidateVoiceSearch();
     setAllMatches([]);
     setVoiceResult(null);
     if (searchSource === 'voice') {
@@ -873,6 +886,7 @@ const FindMate = () => {
             value={searchText}
             onChange={(e) => {
               const nextValue = e.target.value;
+              invalidateVoiceSearch();
               setSearchSource('text');
               if (searchSource === 'voice' || nextValue.trim().length < 2) {
                 setAllMatches([]);
