@@ -611,6 +611,9 @@ export const NotificationProvider = ({ children }) => {
       const subType = data.subType || '';
       const isMatchRequest = subType === 'match_request';
       const isMatchAccepted = subType === 'match_accepted';
+      const isBadgeUnlocked = subType === 'badge_unlocked';
+      const badgeKey = data.data?.badgeId || data.data?.slug;
+      const badgeLevel = data.data?.level || 1;
 
       let category = subType || CATEGORIES.SESSION;
       if (isMatchRequest || isMatchAccepted) {
@@ -619,18 +622,22 @@ export const NotificationProvider = ({ children }) => {
         category = CATEGORIES.SESSION;
       } else if (subType === 'new_review') {
         category = CATEGORIES.REVIEW;
-      } else if (subType === 'streak_update') {
+      } else if (subType === 'streak_update' || isBadgeUnlocked) {
         category = CATEGORIES.GAMIFICATION;
       }
 
       const notifId = isMatchRequest && data.data?.requestId
         ? `match-req-${data.data.requestId}`
-        : (data.id || data.data?.id || `notif-${Date.now()}`);
+        : isBadgeUnlocked && badgeKey
+          ? `badge-${badgeKey}-lv${badgeLevel}`
+          : (data.id || data.data?.id || `notif-${Date.now()}`);
 
       const title =
         notification.title ||
         (isMatchRequest ? 'Match Request' : isMatchAccepted ? 'Match Accepted' : 'Notification');
-      const message = notification.body || data.data?.message || '';
+      const message = isBadgeUnlocked && data.data?.tokenReward
+        ? `Level ${badgeLevel} unlocked (+${data.data.tokenReward} Tokens)!`
+        : (notification.body || data.data?.message || '');
       const route = data.data?.route || '/sessions';
 
       pushNotification({

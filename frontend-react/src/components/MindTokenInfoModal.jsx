@@ -53,7 +53,7 @@ const MindTokenInfoModal = ({ isOpen, onClose, tokenCount = 0 }) => {
             </div>
             <div>
               <h4 className="font-bold text-sm text-gray-900 dark:text-white">Earn Badges</h4>
-              <p className="text-xs text-gray-500 dark:text-gray-400">Every time you unlock a badge level, you get a +50 bonus!</p>
+              <p className="text-xs text-gray-500 dark:text-gray-400">Every time you unlock a badge level, you earn bonus Mind Tokens (10–150 MT depending on the badge)!</p>
             </div>
           </div>
         </div>
