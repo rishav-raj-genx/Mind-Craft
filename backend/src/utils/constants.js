@@ -69,26 +69,6 @@ const YEAR_OPTIONS = [
   'Faculty',
 ];
 
-// ── Accepted Audio MIME Types for Voice Search ────────────────────────
-const ALLOWED_AUDIO_MIMES = [
-  'audio/wav',
-  'audio/x-wav',
-  'audio/wave',
-  'audio/mpeg',
-  'audio/mp3',
-  'audio/mp4',
-  'audio/ogg',
-  'audio/webm',
-  'audio/flac',
-  'audio/webm;codecs=opus',
-  'audio/webm; codecs=opus',
-  'audio/ogg;codecs=opus',
-  'audio/ogg; codecs=opus',
-];
-
-// ── Max Audio Upload Size (10 MB) ─────────────────────────────────────
-const MAX_AUDIO_SIZE_BYTES = 10 * 1024 * 1024;
-
 module.exports = {
   // Statuses
   STATUS_PENDING,
@@ -114,8 +94,4 @@ module.exports = {
   // Lists
   SKILLS_LIST,
   YEAR_OPTIONS,
-
-  // Audio validation
-  ALLOWED_AUDIO_MIMES,
-  MAX_AUDIO_SIZE_BYTES,
 };

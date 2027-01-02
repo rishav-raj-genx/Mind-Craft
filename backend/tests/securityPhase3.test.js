@@ -31,15 +31,6 @@ jest.mock('../src/services/aiHintService', () => ({
   generateStudyHint: jest.fn().mockResolvedValue({ hint: 'Study hint' }),
 }));
 
-const mockTranscribeAudio = jest.fn();
-jest.mock('../src/services/sarvamAI', () => ({
-  transcribeAudio: (...args) => mockTranscribeAudio(...args),
-  SUPPORTED_LANGUAGES: {
-    'en-IN': 'English (India)',
-    'hi-IN': 'Hindi',
-  },
-}));
-
 jest.mock('../src/services/intentParser', () => ({
   extractSkillIntent: jest.fn(() => ({ skill: 'Python', confidence: 0.9, method: 'regex' })),
 }));
@@ -254,7 +245,6 @@ const { getSessionMeetLink, generateIcsCalendar } = require('../src/services/cal
 const { completeSession } = require('../src/services/sessionRouter');
 const chatRoutes = require('../src/routes/chat');
 const sessionRoutes = require('../src/routes/session');
-const voiceSearchRoutes = require('../src/routes/voiceSearch');
 const { globalErrorHandler } = require('../src/middleware/errorHandler');
 
 function createMockSocket(id, user) {
@@ -316,7 +306,6 @@ describe('Phase 3 Security: Socket.io Chat, Jitsi Meet & Voice Privacy', () => {
     app.use(express.json());
     app.use('/api/chat', chatRoutes);
     app.use('/api/session', sessionRoutes);
-    app.use('/api/voice-search', voiceSearchRoutes);
     app.use(globalErrorHandler);
   });
 
@@ -566,47 +555,14 @@ describe('Phase 3 Security: Socket.io Chat, Jitsi Meet & Voice Privacy', () => {
     });
   });
 
-  describe('3. Voice Search In-Memory Processing & Zero Silent Retention', () => {
-    it('wipes the uploaded audio buffer in memory immediately after Sarvam transcription (success & error)', async () => {
+  describe('3. Client-Side Voice Processing (Zero Server Audio Surface)', () => {
+    it('returns 404 for removed legacy /api/voice-search endpoint', async () => {
       mockVerifyToken.mockResolvedValue({ sub: alice.clerkUserId });
-      let capturedBuffer = null;
-      mockTranscribeAudio.mockImplementationOnce(async (buf) => {
-        capturedBuffer = buf;
-        expect(buf.toString('utf8')).toContain('OggS');
-        return { transcript: 'python tutoring' };
-      });
-
       const res = await request(app)
         .post('/api/voice-search')
         .set('Authorization', 'Bearer tok')
-        .field('languageCode', 'en-IN')
-        .attach('audio', Buffer.from('OggS\x00\x02fake-audio-payload'), {
-          filename: 'voice.ogg',
-          contentType: 'audio/ogg',
-        });
-
-      expect(res.status).toBe(200);
-      expect(capturedBuffer).not.toBeNull();
-      // Buffer should be zeroed out in-memory right after transcription
-      expect(capturedBuffer.every((byte) => byte === 0)).toBe(true);
-
-      let capturedFailBuffer = null;
-      mockTranscribeAudio.mockImplementationOnce(async (buf) => {
-        capturedFailBuffer = buf;
-        throw Object.assign(new Error('Sarvam unavailable'), { statusCode: 503 });
-      });
-
-      const errRes = await request(app)
-        .post('/api/voice-search')
-        .set('Authorization', 'Bearer tok')
-        .field('languageCode', 'en-IN')
-        .attach('audio', Buffer.from('OggS\x00\x02fail-audio-payload'), {
-          filename: 'voice.ogg',
-          contentType: 'audio/ogg',
-        });
-
-      expect(errRes.status).toBe(503);
-      expect(capturedFailBuffer.every((byte) => byte === 0)).toBe(true);
+        .send({});
+      expect(res.status).toBe(404);
     });
   });
 });

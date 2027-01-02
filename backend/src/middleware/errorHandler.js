@@ -82,16 +82,8 @@ function globalErrorHandler(err, _req, res, _next) {
     });
   }
 
-  if (err.code === 'AUDIO_TOO_LARGE') {
-    return res.status(413).json({
-      success: false,
-      error: err.message || 'Audio file is too large.',
-      code: err.code,
-    });
-  }
-
-  if (err.code === 'PROVIDER_TIMEOUT' || err.code === 'SARVAM_TIMEOUT') {
-    const providerLabel = err.provider || (err.code === 'SARVAM_TIMEOUT' ? 'Sarvam AI' : 'AI');
+  if (err.code === 'PROVIDER_TIMEOUT') {
+    const providerLabel = err.provider || 'AI';
     return res.status(504).json({
       success: false,
       error: `The ${providerLabel} service timed out. Please try again.`,

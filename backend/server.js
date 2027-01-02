@@ -25,7 +25,6 @@ const clerkWebhookRoutes = require('./src/routes/clerkWebhook');
 // ── Routes ───────────────────────────────────────────────────────────
 const userRoutes = require('./src/routes/user');
 const matchRoutes = require('./src/routes/match');
-const voiceSearchRoutes = require('./src/routes/voiceSearch');
 const gamificationRoutes = require('./src/routes/gamification');
 const chatRoutes = require('./src/routes/chat');
 const sessionRoutes = require('./src/routes/session');
@@ -115,18 +114,6 @@ const globalLimiter = rateLimit({
   message: {
     success: false,
     error: 'Too many requests, please try again later.',
-  },
-});
-
-const strictLimiter = rateLimit({
-  windowMs: 1 * 60 * 1000,
-  max: 30,
-  standardHeaders: true,
-  legacyHeaders: false,
-  skip: (req) => req.method === 'OPTIONS',
-  message: {
-    success: false,
-    error: 'Rate limit exceeded, please slow down.',
   },
 });
 
@@ -279,7 +266,6 @@ app.post('/api/match/intent', matchActionLimiter);
 app.post('/api/matches/intent', matchActionLimiter);
 app.use('/api/match', matchRoutes);
 app.use('/api/matches', matchRoutes);
-app.use('/api/voice-search', strictLimiter, voiceSearchRoutes);
 app.use('/api', gamificationRoutes);
 app.use('/api/gamification', gamificationRoutes);
 app.post('/api/chat/thread', chatWriteLimiter);

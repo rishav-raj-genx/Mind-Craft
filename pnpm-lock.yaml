@@ -77,9 +77,6 @@ importers:
       express-validator:
         specifier: ^7.2.1
         version: 7.3.2
-      form-data:
-        specifier: ^4.0.1
-        version: 4.0.6
       googleapis:
         specifier: ^144.0.0
         version: 144.0.0(supports-color@8.1.1)

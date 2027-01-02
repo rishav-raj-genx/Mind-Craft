@@ -206,7 +206,7 @@ describe('Doubt Forum Remediation & Rate Limiting', () => {
   });
 
   it('POST /api/doubt rate limiter blocks the 6th submission within 10 minutes', async () => {
-    generateStudyHint.mockResolvedValue({ hint: 'Quick hint', model: 'sarvam-30b', fallback: false });
+    generateStudyHint.mockResolvedValue({ hint: 'Quick hint', model: 'gemini-3.5-flash-lite', fallback: false });
     const createdDoubt = makeDbDoubt();
     prisma.doubt.create.mockResolvedValue({ id: createdDoubt.id });
     prisma.doubt.findUnique.mockResolvedValue(createdDoubt);

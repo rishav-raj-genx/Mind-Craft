@@ -76,12 +76,6 @@ jest.mock('../src/services/aiHintService', () => ({
   generateStudyHint: jest.fn().mockResolvedValue({ hint: 'Study hint' }),
 }));
 
-jest.mock('../src/services/sarvamAI', () => ({
-  transcribeAudio: jest.fn().mockResolvedValue({ transcript: 'algorithms tutoring' }),
-  generateStudyHint: jest.fn().mockResolvedValue({ hint: 'Study hint' }),
-  SUPPORTED_LANGUAGES: { 'en-IN': 'English (India)', 'hi-IN': 'Hindi' },
-}));
-
 jest.mock('../src/services/tokenEconomy', () => ({
   getBalance: jest.fn(async () => 0),
   getTransactionHistory: jest.fn(async () => []),
@@ -444,7 +438,6 @@ const matchRoutes = require('../src/routes/match');
 const sessionRoutes = require('../src/routes/session');
 const chatRoutes = require('../src/routes/chat');
 const doubtRoutes = require('../src/routes/doubt');
-const voiceSearchRoutes = require('../src/routes/voiceSearch');
 const { body } = require('express-validator');
 
 function createForgedRs256Jwt(payload) {
@@ -509,7 +502,6 @@ describe('Phase 5 Security Hardening & Adversarial Regression Suite', () => {
     app.use('/api/session', sessionRoutes);
     app.use('/api/chat', chatRoutes);
     app.use('/api/doubt', doubtRoutes);
-    app.use('/api/voice-search', voiceSearchRoutes);
     app.post(
       '/test-validation-error',
       [body('secretField').isEmail()],
@@ -969,32 +961,18 @@ describe('Phase 5 Security Hardening & Adversarial Regression Suite', () => {
       expect(svgInlineRes.status).toBe(400);
     });
 
-    it('rejects oversized and non-audio voiceSearch uploads (413 / 415)', async () => {
-      const nonAudioMimeRes = await request(app)
+    it('returns 404 for removed legacy /api/voice-search and validates POST /api/match/intent payloads', async () => {
+      const removedRes = await request(app)
         .post('/api/voice-search')
         .set('Authorization', `Bearer ${tokenA}`)
-        .attach('audio', Buffer.from('<svg onload=alert(1)></svg>'), {
-          filename: 'payload.svg',
-          contentType: 'image/svg+xml',
-        });
-      expect(nonAudioMimeRes.status).toBe(415);
+        .send({});
+      expect(removedRes.status).toBe(404);
 
-      const spoofedMimeRes = await request(app)
-        .post('/api/voice-search')
+      const badIntentRes = await request(app)
+        .post('/api/match/intent')
         .set('Authorization', `Bearer ${tokenA}`)
-        .attach('audio', Buffer.from('\x89PNG\r\n\x1a\nfake-png-body'), {
-          filename: 'spoof.webm',
-          contentType: 'audio/webm',
-        });
-      expect(spoofedMimeRes.status).toBe(415);
-
-      const oversizedRes = await request(app)
-        .post('/api/voice-search')
-        .set('Authorization', `Bearer ${tokenA}`)
-        .set('Content-Type', 'multipart/form-data; boundary=----testbound')
-        .set('Content-Length', String(11 * 1024 * 1024))
-        .send('------testbound--');
-      expect(oversizedRes.status).toBe(413);
+        .send({ transcript: 'x'.repeat(501) });
+      expect(badIntentRes.status).toBe(400);
     });
 
     it('strips/escapes CRLF injection payloads in .ics calendar export', async () => {

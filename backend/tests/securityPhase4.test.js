@@ -81,7 +81,7 @@ describe('Phase 4 Infrastructure, Headers, Rate Limiting & Log Redaction', () =>
     const raw =
       'Failed connecting to postgresql://admin:SuperSecretPass@db.neon.tech/mindcraft and ' +
       'rediss://default:RedisSecret99@upstash.io:6379 with Bearer eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ1c2VyXzEifQ.sig12345678 ' +
-      'sk_live_abc123456789 whsec_xyz987654321 api-subscription-key=sarvam_secret_key ' +
+      'sk_live_abc123456789 whsec_xyz987654321 api-subscription-key=legacy_api_secret ' +
       'x-goog-api-key=gemini_secret_key AIzaSyFakeGeminiKey1234567890abcdefGHIJ AQ.FakeAuthKey1234567890abcdefghijKL';
 
     const scrubbed = redactSensitiveText(raw);
@@ -90,7 +90,7 @@ describe('Phase 4 Infrastructure, Headers, Rate Limiting & Log Redaction', () =>
     expect(scrubbed).not.toContain('eyJhbGciOiJSUzI1NiJ9');
     expect(scrubbed).not.toContain('sk_live_abc123456789');
     expect(scrubbed).not.toContain('whsec_xyz987654321');
-    expect(scrubbed).not.toContain('sarvam_secret_key');
+    expect(scrubbed).not.toContain('legacy_api_secret');
     expect(scrubbed).not.toContain('gemini_secret_key');
     expect(scrubbed).not.toContain('AIzaSyFakeGeminiKey1234567890abcdefGHIJ');
     expect(scrubbed).not.toContain('AQ.FakeAuthKey1234567890abcdefghijKL');
