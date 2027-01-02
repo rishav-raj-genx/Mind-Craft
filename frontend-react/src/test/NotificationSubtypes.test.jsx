@@ -5,6 +5,8 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { NotificationProvider, useNotifications } from '../context/NotificationContext';
 import Notifications from '../pages/Notifications';
 import * as authContext from '../context/AuthContext';
+import { queryClient } from '../config/queryClient';
+import { queryKeys } from '../hooks/queryKeys';
 import { chatService } from '../services/chatService';
 import { sessionService } from '../services/sessionService';
 import { gamificationService } from '../services/gamificationService';
@@ -171,6 +173,26 @@ describe('NotificationSubtypes & Inbox Hydration', () => {
     await waitFor(() => {
       expect(screen.getByTestId('location-display').textContent).toBe('/forum?doubtId=doubt-2');
     });
+  });
+
+  it('writes an AI hint into every loaded page of doubts', async () => {
+    const doubt = (id) => ({ id, aiHint: '', aiAssistStatus: 'pending' });
+    const key = queryKeys.doubts('All Doubts');
+    queryClient.setQueryData(key, {
+      pages: [{ data: [doubt('doubt-1')] }, { data: [doubt('doubt-21'), doubt('doubt-22')] }],
+      pageParams: [0, 20],
+    });
+    renderNotificationsPage();
+    await waitFor(() => expect(mockSocketHandlers['doubt:hint_ready']).toBeDefined());
+
+    act(() => {
+      mockSocketHandlers['doubt:hint_ready']({ doubtId: 'doubt-22', aiHint: 'Try a heap.', aiAssistStatus: 'generated' });
+    });
+
+    const { pages } = queryClient.getQueryData(key);
+    expect(pages[1].data[1]).toMatchObject({ aiHint: 'Try a heap.', aiAssistStatus: 'generated' });
+    expect(pages[1].data[0]).toEqual(doubt('doubt-21'));
+    expect(pages[0].data).toEqual([doubt('doubt-1')]);
   });
 
   it('files a streak_update under Gamification, not Messages, and opens /streak', async () => {

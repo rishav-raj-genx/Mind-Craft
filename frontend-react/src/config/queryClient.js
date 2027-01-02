@@ -1,6 +1,7 @@
 import { QueryClient } from '@tanstack/react-query';
 import { queryKeys } from '../hooks/queryKeys';
 import { matchService } from '../services/matchService';
+import { doubtPagesQuery } from '../hooks/useDoubtForum';
 import { doubtService } from '../services/doubtService';
 import { userService } from '../services/userService';
 
@@ -82,10 +83,7 @@ export function prefetchFindMateData(uid) {
 }
 
 export function prefetchDoubtForumData() {
-  void queryClient.prefetchQuery({
-    queryKey: queryKeys.doubts('All Doubts'),
-    queryFn: () => doubtService.getAllDoubts('All Doubts'),
-  });
+  void queryClient.prefetchInfiniteQuery(doubtPagesQuery('All Doubts'));
   void queryClient.prefetchQuery({
     queryKey: queryKeys.trendingDoubts,
     queryFn: doubtService.getTrending,

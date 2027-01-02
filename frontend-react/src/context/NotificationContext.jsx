@@ -4,6 +4,7 @@ import { useAuth } from './AuthContext';
 import { API_BASE_URL } from '../config/api';
 import { queryClient } from '../config/queryClient';
 import { chatService } from '../services/chatService';
+import { patchCachedDoubt } from '../utils/doubtCache';
 import { useLocation, useNavigate } from 'react-router-dom';
 
 const NotificationContext = createContext({});
@@ -784,21 +785,12 @@ export const NotificationProvider = ({ children }) => {
 
     socket.on('doubt:hint_ready', (payload) => {
       if (!payload?.doubtId) return;
-      queryClient.setQueriesData({ queryKey: ['doubts'] }, (old) => {
-        if (!old || !Array.isArray(old.data)) return old;
-        let changed = false;
-        const nextData = old.data.map((d) => {
-          if (d?.id !== payload.doubtId) return d;
-          changed = true;
-          return {
-            ...d,
-            aiHint: payload.aiHint ?? d.aiHint,
-            aiAssistStatus: payload.aiAssistStatus ?? d.aiAssistStatus,
-            aiAssistError: payload.aiAssistError ?? null,
-          };
-        });
-        return changed ? { ...old, data: nextData } : old;
-      });
+      queryClient.setQueriesData({ queryKey: ['doubts'] }, (old) => patchCachedDoubt(old, payload.doubtId, (d) => ({
+        ...d,
+        aiHint: payload.aiHint ?? d.aiHint,
+        aiAssistStatus: payload.aiAssistStatus ?? d.aiAssistStatus,
+        aiAssistError: payload.aiAssistError ?? null,
+      })));
     });
 
     return () => {
