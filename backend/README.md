@@ -12,7 +12,8 @@ Production backend service for Mindcraft, built with Node.js 20+, Express, Postg
 - **Database:** PostgreSQL accessed exclusively through Prisma ORM
 - **Cache & Real-Time Adapter:** Redis 7+ via `ioredis` and `@socket.io/redis-adapter`
 - **Background Queues:** BullMQ for worker scheduling and async persistence
-- **AI Integrations:** Google Gemini API (`@google/genai`, bilingual study hints with retry-only-on-429/5xx and deterministic fallback)
+- **AI Integrations:** Google Gemini API (`@google/genai`, `gemini-3.5-flash-lite` — async bilingual study hints with retry-only-on-429/5xx, `AbortController` timeout, `AQ.`/`AIza` log redaction, and deterministic fallback)
+- **Voice Processing:** Zero server-side audio uploads. Speech-to-text runs entirely in the browser via TinyASR WASM; the backend exposes only text-based `POST /api/match/intent`.
 
 ---
 
@@ -50,10 +51,12 @@ The database layer is managed by Prisma (`prisma/schema.prisma`) with the follow
 - `PUT /api/users/:uid`: Update user profile details.
 - `PUT /api/users/:uid/skills`: Update user skills with `LEARNS` / `TEACHES` directions.
 
-### Peer Matching
-- `GET /api/matches`: Query compatible peer matches scored by SQL algorithm (cached in Redis).
-- `POST /api/matches/request`: Send a study match request to a peer.
-- `PUT /api/matches/:id/status`: Accept or reject a match request.
+### Peer Matching & Text Intent
+- `GET /api/match/:uid` (alias `/api/matches/:uid`): Query compatible peer matches scored by SQL algorithm (cached in Redis).
+- `GET /api/match/recommendations`: Fetch top recommendations for the authenticated user.
+- `POST /api/match/intent` (alias `/api/matches/intent`): Parse a client-transcribed voice query (`{ transcript }`) via `intentParser.js` and return ranked peer matches (JSON-only; zero audio upload).
+- `POST /api/match/request`: Send a study match request to a peer.
+- `POST /api/match/accept` / `POST /api/match/decline`: Accept or reject a match request.
 
 ### Tutoring Sessions
 - `GET /api/sessions`: List user's tutoring sessions (filter by `status=upcoming`, `pending`, `past`).
@@ -73,12 +76,14 @@ The database layer is managed by Prisma (`prisma/schema.prisma`) with the follow
 - `DELETE /api/chat/:threadId/messages/:messageId`: Soft delete a message.
 
 ### Doubt Forum
-- `GET /api/doubts`: List forum questions (filter by `status`, `tag`, `search`).
-- `POST /api/doubts`: Create a new doubt (triggers async Gemini AI study hint generation).
-- `GET /api/doubts/:id`: Get doubt details with answers and votes.
-- `POST /api/doubts/:id/answers`: Post an answer to a doubt.
-- `POST /api/doubts/:id/vote`: Upvote/downvote a doubt.
-- `PUT /api/doubts/:id/resolve`: Mark a doubt as resolved.
+- `GET /api/doubt` (alias `/api/doubts`): List forum questions (filter by `status`, `tag`, `q`, `onlyMine`, `sortBy`).
+- `GET /api/doubt/trending`: Fetch top trending subject tags.
+- `POST /api/doubt`: Create a new doubt with optional compressed WebP images (up to 4 via `multer` + `sharp`; triggers async Gemini AI study hint generation and Socket.io `doubt:hint_ready`).
+- `GET /api/doubt/:id`: Get doubt details with answers and votes.
+- `POST /api/doubt/:id/answer`: Post an answer to a doubt.
+- `POST /api/doubt/:id/upvote` / `PATCH /api/doubt/:id/upvote`: Toggle an upvote atomically.
+- `POST /api/doubt/:id/accept-answer`: Accept a peer's answer and award Mind Tokens.
+- `DELETE /api/doubt/:id`: Soft-delete a doubt (author only).
 
 ### Gamification & Streaks
 - `GET /api/gamification/streak/:uid`: Get current streak, highest streak, and freeze shields.
@@ -86,8 +91,8 @@ The database layer is managed by Prisma (`prisma/schema.prisma`) with the follow
 - `GET /api/gamification/tokens/:uid`: Get Mind Token balance and transaction ledger.
 - `GET /api/gamification/leaderboard`: Get global and college leaderboards.
 
-### Match Intent (Text-Only)
-- `POST /api/match/intent`: Parse a client-side voice transcript (`{ transcript }`) via `intentParser` and return matching peers. (Speech-to-text runs entirely in the browser via TinyASR WASM.)
+### Client-Side Voice Input Note
+Audio is never uploaded to the backend. Legacy `/api/voice-search` has been removed (`HTTP 404`); `POST /api/match/intent` handles text intent extraction from client-transcribed strings.
 
 ---
 
@@ -140,7 +145,7 @@ The Socket.io gateway is mounted at `/socket.io` and authenticated via Clerk JWT
 # Install dependencies
 pnpm install
 
-# Prisma setup
+# Prisma setup (local dev; production uses `pnpm prisma migrate deploy`)
 pnpm prisma generate
 pnpm prisma db push
 

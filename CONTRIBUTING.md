@@ -17,6 +17,7 @@ Thanks for helping improve Mindcraft!
 ## Claiming an Issue
 
 - Comment on an open issue to claim it before opening a PR (look for `good first issue` or `help wanted` labels).
+- Do **not** claim issues labeled `maintainer-only` — those are reserved for the repository maintainer.
 - Check whether the issue notes a Prisma schema migration so you can coordinate if another PR also adds a migration.
 
 ## Branch Naming

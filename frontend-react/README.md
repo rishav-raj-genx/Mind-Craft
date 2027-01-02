@@ -1,203 +1,112 @@
-# Mindcraft Frontend
+# MindCraft Frontend
 
-This folder contains the Mindcraft frontend surfaces:
+This directory contains the MindCraft client surfaces:
 
-- Vite React PWA/mobile-web app in `frontend-react/`
-- Expo React Native app in `frontend-react/mobile/`
+- **Web / PWA app** (`frontend-react/`): React 19, Vite, Tailwind CSS, TanStack Query v5, Clerk auth, Socket.io, and on-device TinyASR (WebAssembly) speech recognition.
+- **Expo mobile companion app** (`frontend-react/mobile/`): React Native / Expo Router TypeScript client.
 
-Both clients communicate with the Node backend API.
+Both clients communicate with the Express/Prisma backend API.
 
-## Web/PWA App
+---
+
+## Web / PWA App
 
 ### Stack
 
-- Vite
-- React
+- React 19 + Vite 8
 - Tailwind CSS
-- Firebase client auth
+- Clerk Authentication (`@clerk/react`)
+- TanStack Query v5 (server state)
 - Axios API services
-- WebSocket chat
-- PWA service worker
-- `browser-image-compression` for doubt screenshots
+- Socket.io client (real-time chat, presence, live notifications)
+- On-device speech-to-text via **TinyASR (Apache-2.0, single-threaded WASM SIMD128)** in a dedicated Web Worker with Web Speech API fallback
+- `vite-plugin-pwa` (Workbox configured to exclude `**/*.wasm` and `**/*.tzf.gz`)
+- `browser-image-compression` for Doubt Forum image uploads
 
 ### Local Setup
 
-```bash
-cd frontend-react
-npm install
-npm run dev
-```
-
-Default local URL:
-
-```txt
-http://localhost:5173
-```
-
-### Web Environment Variables
-
-Create `.env` or `.env.local` in `frontend-react/`:
-
-```env
-VITE_API_BASE_URL=https://mindcraft-backend-g2hj.onrender.com
-
-VITE_FIREBASE_API_KEY=your-key
-VITE_FIREBASE_AUTH_DOMAIN=your-project.firebaseapp.com
-VITE_FIREBASE_PROJECT_ID=your-project-id
-VITE_FIREBASE_STORAGE_BUCKET=your-project.appspot.com
-VITE_FIREBASE_MESSAGING_SENDER_ID=your-sender-id
-VITE_FIREBASE_APP_ID=your-app-id
-```
-
-For production:
-
-```env
-VITE_API_BASE_URL=https://your-render-backend.onrender.com
-```
-
-### Web Features
-
-- Login/signup with Firebase Auth.
-- Home dashboard.
-- Find Mate graph/matching experience.
-- Real-time chat and unread indicators.
-- Doubt forum with:
-  - Gemini AI Assist hints,
-  - on-device TinyASR (WASM) voice dictation with Web Speech API fallback,
-  - compressed screenshot/image uploads,
-  - image thumbnails,
-  - circular full-screen slideshow.
-- Profile pages with normalized social links.
-- Streaks, badges, ratings, and Mind Tokens.
-
-### Web Build
+Use `pnpm` exclusively:
 
 ```bash
 cd frontend-react
-npm run build
+pnpm install
+pnpm dev
 ```
 
-Preview locally:
+Default local URL: `http://localhost:5173`
+
+### Environment Variables
+
+Create `frontend-react/.env.local` from `.env.example`:
+
+```env
+# Clerk publishable key (Clerk Dashboard -> API Keys)
+VITE_CLERK_PUBLISHABLE_KEY=pk_test_replace_me
+
+# Backend HTTP & Socket.io origin
+VITE_API_BASE_URL=http://localhost:3000
+```
+
+> **Note:** On-device voice input requires **no API key**. The Gemini API key lives strictly on the backend (`GEMINI_API_KEY`) — never expose it in `VITE_*` variables.
+
+### Key Features
+
+- Clerk sign-in/sign-up with graceful setup screen when publishable key is unset.
+- Home dashboard with recommended mates and trending doubt topics.
+- **FindMate**: Peer matching graph, filters, pagination, and **on-device vernacular voice search** (`useVoiceInput` → editable transcript → `POST /api/match/intent`).
+- **Real-time Chat**: Socket.io messaging, read receipts, typing indicators, presence, and tutoring session booking cards.
+- **Doubt Forum**:
+  - Async bilingual **Gemini AI Assist** study hints (`doubt:hint_ready` push updates).
+  - **On-device voice dictation** (`Speak` button) supporting 13 Indian BCP-47 languages.
+  - Compressed screenshot/image uploads (up to 4 WebP images) with full-screen slideshow viewer.
+- Profile pages, ratings, streaks, consistency graph, badges, and Mind Tokens wallet.
+
+### On-Device Voice Architecture (TinyASR WASM)
+
+- `public/wasm/tinyasr.wasm`, `tinyasr-relaxed.wasm` (single-threaded SIMD128, Apache-2.0 — avoids COOP/COEP `require-corp` headers that break Clerk, Turnstile, Jitsi Meet, and avatars), and same-origin `pcm-worklet.js`.
+- `src/config/voiceModels.js`: maps all 13 BCP-47 language codes to verified `TelegramMessenger/TinyASR` Hugging Face packs (`en`, `hi-mr-ur`, `bn`, `ta-te-kn-ml`, `gu-bn-pa-si-or-as`) plus `silero_vad.onnx.gz`.
+- `src/workers/tinyAsrWorker.js`: lazy-downloads only the user's selected pack on first mic click, caches in Cache Storage (`tinyasr-models-v1`), decompresses via `DecompressionStream('gzip')`, and runs inference off the main thread.
+- `src/hooks/useVoiceInput.js`: shared hook for `FindMate.jsx` and `DoubtForum.jsx` with automatic Web Speech API fallback, 60 s auto-stop, and guaranteed `MediaStream` track cleanup on stop/unmount.
+- `vercel.json`: CSP allows `'wasm-unsafe-eval'` in `script-src`, `worker-src 'self' blob:`, `microphone=(self)`, and `https://huggingface.co https://*.hf.co https://*.huggingface.co` in `connect-src`.
+
+### Quality Checks & Build
 
 ```bash
-npm run preview
+cd frontend-react
+pnpm lint
+pnpm test
+pnpm build
+pnpm preview
 ```
 
-## Expo Mobile App
+---
 
-The native app lives in:
-
-```txt
-frontend-react/mobile
-```
+## Expo Mobile App (`frontend-react/mobile`)
 
 ### Stack
 
-- Expo SDK 57
-- Expo Router
-- TypeScript
-- Axios
-- AsyncStorage
-- React Native Maps
-- Expo Image
-- Expo Image Picker
-- Expo Image Manipulator
+- Expo Router + TypeScript
+- Axios + AsyncStorage
+- `expo-image`, `expo-image-picker`, `expo-image-manipulator`
 
 ### Local Setup
 
 ```bash
 cd frontend-react/mobile
-npm install
-npm start
+pnpm install
+EXPO_PUBLIC_API_BASE_URL=https://mind-craft-backend.onrender.com/api pnpm start
 ```
 
-### Mobile Environment Variable
+For Android emulators, use your machine IP or emulator host address rather than `localhost`.
 
-The mobile app needs:
-
-```env
-EXPO_PUBLIC_API_BASE_URL=https://your-render-backend.onrender.com/api
-```
-
-For local Android emulator, do not use `localhost`; use your machine IP or emulator host address.
-
-Example:
-
-```bash
-EXPO_PUBLIC_API_BASE_URL=https://your-render-backend.onrender.com/api npm start
-```
-
-### Mobile Features
-
-- Native tab navigation: Home, Find, Forum, Profile.
-- Native components, not WebView.
-- Global alert modal with success/error/info/warning states.
-- Axios response interceptor for friendly network errors.
-- Expo Router ErrorBoundary for crash-safe UI.
-- Optimized FlatLists for low-RAM phones.
-- Cached avatars/images through `expo-image`.
-- Doubt images compressed before upload.
-
-### Mobile Checks
+### Checks
 
 ```bash
 cd frontend-react/mobile
-npx tsc --noEmit
-npx expo export --platform android --output-dir /tmp/mindcraft-expo-check
+pnpm dlx tsc --noEmit
+pnpm dlx expo export --platform android --output-dir /tmp/mindcraft-expo-check
 ```
 
-## Expo EAS Build
+### Server State Convention
 
-Install and login:
-
-```bash
-npm install -g eas-cli
-eas login
-```
-
-Configure if needed:
-
-```bash
-cd frontend-react/mobile
-eas build:configure
-```
-
-Preview APK:
-
-```bash
-EXPO_PUBLIC_API_BASE_URL=https://your-render-backend.onrender.com/api eas build --platform android --profile preview
-```
-
-Production Android:
-
-```bash
-EXPO_PUBLIC_API_BASE_URL=https://your-render-backend.onrender.com/api eas build --platform android --profile production
-```
-
-Production iOS:
-
-```bash
-EXPO_PUBLIC_API_BASE_URL=https://your-render-backend.onrender.com/api eas build --platform ios --profile production
-```
-
-Submit:
-
-```bash
-eas submit --platform android --profile production
-eas submit --platform ios --profile production
-```
-
-## Deployment Order
-
-1. Deploy backend on Render.
-2. Confirm `/health` works.
-3. Set frontend API URL to the Render backend.
-4. Build/deploy web app if needed.
-5. Build Expo app with EAS using `EXPO_PUBLIC_API_BASE_URL`.
-## Server state
-
-API data is managed with TanStack Query. Resource methods in `src/services`
-remain HTTP-only, while hooks in `src/hooks` own query keys, caching, loading
-states, and mutation invalidation. Context is reserved for Clerk auth, theme,
-and realtime client state. Queries are enabled only after Clerk supplies an
-authenticated user, and logout clears the QueryClient cache.
+API data is managed with TanStack Query. Resource methods in `src/services` remain HTTP-only, while hooks in `src/hooks` own query keys, caching, loading states, and mutation invalidation. React Context is reserved for Clerk auth, theme, notifications, and realtime client state.
