@@ -10,14 +10,16 @@ const Layout = () => {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const { currentUser } = useAuth();
-  const { hasUnreadNotifications, clearUnreadNotifications, unreadChatCount, unreadForumCount } = useNotifications();
+  const { hasUnreadNotifications, unreadChatCount, unreadForumCount } = useNotifications();
+  const profileUid = currentUser?.uid || currentUser?.id;
+  const profilePath = profileUid ? `/profile/${profileUid}` : '/profile';
 
   const navItems = [
     { path: '/', icon: Grid, label: 'Home', match: (p) => p === '/' },
     { path: '/find', icon: Map, label: 'Find', match: (p) => p === '/find' },
     { path: '/forum', icon: MessageCircle, label: 'Forum', match: (p) => p === '/forum' },
     { path: '/chat', icon: MessageSquare, label: 'Chat', match: (p) => p.startsWith('/chat') },
-    { path: `/profile/${currentUser?.uid}`, icon: User, label: 'Profile', match: (p) => p.startsWith('/profile') },
+    { path: profilePath, icon: User, label: 'Profile', match: (p) => p.startsWith('/profile') },
   ];
 
   const isProfilePage = pathname.startsWith('/profile');
@@ -40,19 +42,31 @@ const Layout = () => {
             {navItems.map((item) => {
               const isActive = item.match(pathname);
               const Icon = item.icon;
+              const showUnreadDot =
+                (item.label === 'Chat' && unreadChatCount > 0) ||
+                (item.label === 'Forum' && unreadForumCount > 0);
               return (
                 <Link
                   key={item.path}
                   to={item.path}
-                  onMouseEnter={() => prefetchRouteData(item.path, currentUser?.uid)}
-                  onFocus={() => prefetchRouteData(item.path, currentUser?.uid)}
+                  aria-label={showUnreadDot ? `${item.label} (unread)` : undefined}
+                  onMouseEnter={() => prefetchRouteData(item.path, profileUid)}
+                  onFocus={() => prefetchRouteData(item.path, profileUid)}
                   className={`flex items-center gap-2 px-4 py-2 rounded-full text-sm font-semibold transition-colors ${
                     isActive
                       ? 'bg-purple-100 dark:bg-secondary-container text-purple-900 dark:text-on-secondary-container'
                       : 'text-gray-500 dark:text-on-surface-variant hover:bg-white dark:hover:bg-surface-container'
                   }`}
                 >
-                  <Icon size={18} />
+                  <span className="relative">
+                    <Icon size={18} />
+                    {showUnreadDot && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -top-1 -right-1.5 w-2.5 h-2.5 bg-success-lime rounded-full shadow-[0_0_8px_rgba(220,253,139,0.8)] border border-white dark:border-surface-container-low animate-pulse"
+                      />
+                    )}
+                  </span>
                   {item.label}
                 </Link>
               );
@@ -75,10 +89,7 @@ const Layout = () => {
               <Trophy size={20} />
             </button>
             <button
-              onClick={() => {
-                clearUnreadNotifications();
-                navigate('/notifications');
-              }}
+              onClick={() => navigate('/notifications')}
               className="relative w-10 h-10 rounded-full bg-white dark:bg-surface-container flex items-center justify-center text-gray-700 dark:text-on-surface hover:bg-gray-100 dark:hover:bg-surface-container-high transition-colors active:scale-95 duration-200 shadow-sm dark:shadow-none"
               aria-label="Notifications"
             >
@@ -105,8 +116,8 @@ const Layout = () => {
             <Link
               key={item.path}
               to={item.path}
-              onMouseEnter={() => prefetchRouteData(item.path, currentUser?.uid)}
-              onFocus={() => prefetchRouteData(item.path, currentUser?.uid)}
+              onMouseEnter={() => prefetchRouteData(item.path, profileUid)}
+              onFocus={() => prefetchRouteData(item.path, profileUid)}
               className={`flex flex-col items-center justify-center p-2 rounded-xl transition-all duration-150 relative ${isActive
                   ? 'bg-purple-100 dark:bg-secondary-container text-purple-900 dark:text-on-secondary-container border-b-4 border-purple-500 dark:border-focus-purple'
                   : 'text-gray-500 dark:text-on-surface-variant hover:bg-gray-100 dark:hover:bg-surface-variant'
