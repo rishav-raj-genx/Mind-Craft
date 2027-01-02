@@ -194,12 +194,14 @@ To synchronize Clerk user signups and profile updates to PostgreSQL:
 7. Configure Clerk Allowed Origins:
    - Go to Clerk Dashboard → Paths & Domains.
    - Add your Vercel production domain (`https://<project-name>.vercel.app`).
+8. Verify `frontend-react/vercel.json` CSP includes `'wasm-unsafe-eval'` in `script-src`, `worker-src 'self' blob:`, `microphone=(self)` in `Permissions-Policy`, and `https://huggingface.co https://*.hf.co https://*.huggingface.co` in `connect-src`. Do **not** enable `Cross-Origin-Embedder-Policy: require-corp` (it breaks Clerk, Cloudflare Turnstile, Jitsi Meet, and external avatars; MindCraft ships single-threaded TinyASR WASM).
 
 ---
 
 ## 6. Post-Deployment Verification Checklist
 
-- [ ] **Health Check:** `curl https://<your-backend-domain>/health` returns `{"status":"ok"}`.
+- [ ] **Health Check:** `curl https://mind-craft-backend.onrender.com/health` returns `{"status":"ok","services":{"postgres":"connected","redis":"connected"}}`.
+- [ ] **Legacy Route Retired & Text Intent Live:** `POST /api/voice-search` returns `404`; unauthenticated `POST /api/match/intent` returns `401`.
 - [ ] **Auth Flow:** Visit frontend, register a new user with Clerk, confirm the user record is automatically created in PostgreSQL (`User` table).
 - [ ] **Socket.io Handshake:** Open browser devtools Network tab, confirm WebSocket / Socket.io connects to `/socket.io/?EIO=4&transport=websocket` with HTTP 101 Switching Protocols.
 - [ ] **Peer Matching:** Browse `/find-mate` and verify ranked match recommendations load from PostgreSQL via Prisma.

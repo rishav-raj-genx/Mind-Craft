@@ -7,7 +7,9 @@
 - PostgreSQL 14+ (local install, Docker, or hosted instance such as Neon/Supabase)
 - Redis 7+ (local install, Docker, or Upstash)
 - Clerk Application Account (Publishable Key, Secret Key, and Webhook Signing Secret)
-- Google Gemini API Key (optional for local dev — free tier from https://aistudio.google.com/apikey; deterministic fallback hints work offline)
+- Google Gemini API Key (optional for local dev — free tier from [aistudio.google.com/apikey](https://aistudio.google.com/apikey); deterministic fallback hints work offline)
+
+> **On-Device Voice Input:** Speech-to-text runs locally in the browser via TinyASR (Apache-2.0, WebAssembly SIMD128) with lazy-loaded Hugging Face model packs — no API key is needed.
 
 ---
 
@@ -39,7 +41,9 @@ Populate the required keys in `backend/.env`:
 | `CLERK_SECRET_KEY` | Clerk Backend Secret Key (`sk_test_...`) | Clerk Dashboard → API Keys |
 | `CLERK_WEBHOOK_SIGNING_SECRET` | Signing secret for Clerk webhooks (`whsec_...`) | Clerk Dashboard → Webhooks |
 | `REDIS_URL` | Redis connection URL (`redis://localhost:6379`) | Local Redis or Upstash |
-| `GEMINI_API_KEY` | Google Gemini API Key (`AQ.` / `AIza...`) | Google AI Studio (`aistudio.google.com/apikey`) |
+| `GEMINI_API_KEY` | Google Gemini API Key (`AQ.` / `AIza...`, optional locally) | Google AI Studio (`aistudio.google.com/apikey`) |
+| `GEMINI_MODEL` | Optional Gemini model override (default: `gemini-3.5-flash-lite`) | Free-tier Flash-Lite model |
+| `GEMINI_HINT_FALLBACK` | Serve deterministic bilingual hints if key is unset/rate-limited (`true`) | Optional (`true` default) |
 
 ### Frontend (`frontend-react/.env.local`)
 
@@ -118,7 +122,7 @@ pnpm scheduler:weekly-audit
 Verify backend health:
 ```bash
 curl http://localhost:3000/health
-# Response: {"status":"ok","timestamp":1709...}
+# Response: {"status":"ok","uptime":...,"services":{"postgres":"connected","redis":"connected"}}
 ```
 
 ---
@@ -140,10 +144,10 @@ Open `http://localhost:5173` in your browser.
 Run all unit and integration tests:
 
 ```bash
-# Backend Jest/Supertest Suite (SessionRouter, Clerk Webhook, Matching Engine, Gemini AI Hints)
+# Backend Jest/Supertest Suite (SessionRouter, Clerk Webhook, Matching Engine, Gemini AI Hints, Match Intent)
 cd backend && pnpm test
 
-# Frontend Vitest Suite (Hooks, Protected State, Components)
+# Frontend Vitest Suite (Hooks, useVoiceInput, Protected State, Components)
 cd ../frontend-react && pnpm test
 
 # Frontend ESLint (Must exit with 0 errors)

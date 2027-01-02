@@ -12,7 +12,7 @@ export default defineConfig({
       manifest: {
         name: 'MindCraft — P2P Tutoring',
         short_name: 'MindCraft',
-        description: 'Peer-to-peer college tutoring powered by AI matching and vernacular voice search.',
+        description: 'Peer-to-peer college tutoring powered by SQL matching, bilingual Gemini AI study hints, and on-device vernacular voice search.',
         theme_color: '#DCFD8B',
         background_color: '#0F0F1A',
         display: 'standalone',
