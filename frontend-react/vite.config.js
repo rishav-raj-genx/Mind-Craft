@@ -36,7 +36,17 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        globIgnores: ['**/*.wasm', '**/*.tzf.gz'],
         runtimeCaching: [
+          {
+            // Model packs are lazily fetched and cached exclusively by tinyAsrWorker.js in Cache Storage.
+            urlPattern: /^https:\/\/huggingface\.co\/.*/i,
+            handler: 'NetworkOnly',
+          },
+          {
+            urlPattern: /^https:\/\/.*\.hf\.co\/.*/i,
+            handler: 'NetworkOnly',
+          },
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
             handler: 'CacheFirst',

@@ -155,7 +155,7 @@ export async function fetchDoubts(tag?: string): Promise<Doubt[]> {
     tag: doubt.tag || '#General',
     title: doubt.title || doubt.content || 'Untitled doubt',
     content: doubt.content || '',
-    hint: doubt.aiHint || 'AI Assist is waiting for the Sarvam study hint.',
+    hint: doubt.aiHint || 'AI Assist is waiting for the AI study hint.',
     images: Array.isArray(doubt.images) ? doubt.images : [],
   }));
 }
@@ -204,7 +204,7 @@ export async function createDoubt(payload: {
     tag: doubt.tag || payload.tag,
     title: doubt.title || payload.title,
     content: doubt.content || payload.content,
-    hint: doubt.aiHint || 'AI Assist is waiting for the Sarvam study hint.',
+    hint: doubt.aiHint || 'AI Assist is waiting for the AI study hint.',
     images: Array.isArray(doubt.images) ? doubt.images : [],
   };
 }

@@ -1,11 +1,33 @@
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import DoubtForum from '../pages/DoubtForum';
 import * as doubtHooks from '../hooks/useDoubtForum';
 import * as authContext from '../context/AuthContext';
 import * as notifContext from '../context/NotificationContext';
-import { voiceService } from '../services/voiceService';
+let lastDoubtVoiceOptions = null;
+let mockDoubtVoiceState = {
+  start: vi.fn(),
+  stop: vi.fn(),
+  cancel: vi.fn(),
+  isListening: false,
+  isProcessing: false,
+  isModelDownloading: false,
+  downloadProgress: 0,
+  isModelCached: false,
+  engine: 'tinyasr',
+  transcript: '',
+  error: '',
+  notice: '',
+  clearMessages: vi.fn(),
+};
+
+vi.mock('../hooks/useVoiceInput', () => ({
+  useVoiceInput: (options) => {
+    lastDoubtVoiceOptions = options;
+    return mockDoubtVoiceState;
+  },
+}));
 
 vi.mock('../context/AuthContext', () => ({
   useAuth: vi.fn(),
@@ -23,12 +45,6 @@ vi.mock('../hooks/useDoubtForum', () => ({
   useResolveDoubt: vi.fn(),
   useToggleDoubtUpvote: vi.fn(),
   useAcceptAnswer: vi.fn(),
-}));
-
-vi.mock('../services/voiceService', () => ({
-  voiceService: {
-    search: vi.fn(),
-  },
 }));
 
 const mockUser = {
@@ -427,102 +443,33 @@ describe('DoubtForum Component', () => {
     unmount();
   });
 
-  describe('AddDoubtModal voice dictation', () => {
-    const originalMediaRecorder = globalThis.MediaRecorder;
-    const originalMediaDevices = navigator.mediaDevices;
-
-    const installVoiceStubs = ({ chunks = [new Blob(['audio'], { type: 'audio/webm' })] } = {}) => {
-      const trackStop = vi.fn();
-      const getUserMedia = vi.fn().mockResolvedValue({
-        getTracks: () => [{ stop: trackStop }],
-      });
-      let recorderStopCalls = 0;
-      let lastRecorder = null;
-
-      Object.defineProperty(navigator, 'mediaDevices', {
-        configurable: true,
-        value: { getUserMedia },
-      });
-
-      globalThis.MediaRecorder = class {
-        static isTypeSupported() { return true; }
-        constructor(stream, options) {
-          this.stream = stream;
-          this.mimeType = options?.mimeType || 'audio/webm';
-          this.state = 'inactive';
-          lastRecorder = this;
-        }
-        start() {
-          this.state = 'recording';
-        }
-        stop() {
-          recorderStopCalls += 1;
-          this.state = 'inactive';
-          chunks.forEach((chunk) => this.ondataavailable?.({ data: chunk }));
-          this.onstop?.();
-        }
-      };
-
-      return {
-        trackStop,
-        getUserMedia,
-        getRecorderStopCalls: () => recorderStopCalls,
-        getLastRecorder: () => lastRecorder,
-      };
-    };
-
+  describe('AddDoubtModal voice dictation (useVoiceInput)', () => {
     const openAskModal = () => {
       const result = renderComponent();
       fireEvent.click(screen.getByRole('button', { name: /ask a doubt/i }));
       return result;
     };
 
-    afterEach(() => {
-      vi.useRealTimers();
-      globalThis.MediaRecorder = originalMediaRecorder;
-      Object.defineProperty(navigator, 'mediaDevices', {
-        configurable: true,
-        value: originalMediaDevices,
-      });
+    beforeEach(() => {
+      lastDoubtVoiceOptions = null;
+      mockDoubtVoiceState = {
+        start: vi.fn(),
+        stop: vi.fn(),
+        cancel: vi.fn(),
+        isListening: false,
+        isProcessing: false,
+        isModelDownloading: false,
+        downloadProgress: 0,
+        isModelCached: false,
+        engine: 'tinyasr',
+        transcript: '',
+        error: '',
+        notice: '',
+        clearMessages: vi.fn(),
+      };
     });
 
-    it('skips voiceService.search and shows an inline retry hint when audio blob is zero bytes', async () => {
-      const { trackStop } = installVoiceStubs({ chunks: [] });
-      openAskModal();
-
-      fireEvent.click(screen.getByRole('button', { name: /speak/i }));
-      const stopBtn = await screen.findByRole('button', { name: /listening\.\.\. stop/i });
-      fireEvent.click(stopBtn);
-
-      await waitFor(() => {
-        expect(trackStop).toHaveBeenCalledTimes(1);
-        expect(screen.getByRole('status')).toHaveTextContent(/no audio|try speaking again/i);
-      });
-      expect(voiceService.search).not.toHaveBeenCalled();
-    });
-
-    it.each(['', '   \n\t  '])(
-      'shows an inline warning when transcript is empty or whitespace (%j)',
-      async (transcript) => {
-        installVoiceStubs();
-        voiceService.search.mockResolvedValue({ data: { transcript } });
-        openAskModal();
-
-        fireEvent.click(screen.getByRole('button', { name: /speak/i }));
-        const stopBtn = await screen.findByRole('button', { name: /listening\.\.\. stop/i });
-        fireEvent.click(stopBtn);
-
-        await waitFor(() => {
-          expect(voiceService.search).toHaveBeenCalledTimes(1);
-          expect(screen.getByRole('status')).toHaveTextContent(/couldn't hear anything clearly/i);
-        });
-        expect(screen.getByLabelText(/describe your doubt/i)).toHaveValue('');
-      },
-    );
-
-    it('defaults language selector to en-IN, exposes all supported languages, and sends selected language', async () => {
-      installVoiceStubs();
-      voiceService.search.mockResolvedValue({ data: { transcript: '  Red-Black tree rotation  ' } });
+    it('exposes all 13 supported languages defaulting to en-IN and forwards languageCode to useVoiceInput', () => {
       openAskModal();
 
       const langSelect = screen.getByLabelText(/voice dictation language/i);
@@ -550,139 +497,71 @@ describe('DoubtForum Component', () => {
       expect(options).toHaveLength(13);
 
       fireEvent.change(langSelect, { target: { value: 'hi-IN' } });
-      expect(langSelect).toHaveValue('hi-IN');
+      expect(lastDoubtVoiceOptions.languageCode).toBe('hi-IN');
 
       fireEvent.click(screen.getByRole('button', { name: /speak/i }));
-      const stopBtn = await screen.findByRole('button', { name: /listening\.\.\. stop/i });
-      fireEvent.click(stopBtn);
-
-      await waitFor(() => {
-        expect(voiceService.search).toHaveBeenCalledWith(
-          expect.any(Blob),
-          'hi-IN',
-          expect.stringMatching(/^doubt-voice\./),
-        );
-        expect(screen.getByLabelText(/describe your doubt/i)).toHaveValue('Red-Black tree rotation');
-      });
+      expect(mockDoubtVoiceState.clearMessages).toHaveBeenCalledTimes(1);
+      expect(mockDoubtVoiceState.start).toHaveBeenCalledTimes(1);
     });
 
-    it('auto-stops recording after 60 seconds, cleans up microphone tracks, and clears timer on stop/unmount', async () => {
-      vi.useFakeTimers();
-      const { trackStop, getRecorderStopCalls } = installVoiceStubs();
-      voiceService.search.mockResolvedValue({ data: { transcript: 'Timed transcript' } });
-
-      const { unmount } = openAskModal();
-
-      // Start recording and let 60s elapse -> should auto-stop and clean up tracks
-      await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: /speak/i }));
-        await Promise.resolve();
-      });
-      expect(screen.getByRole('button', { name: /listening\.\.\. stop/i })).toBeInTheDocument();
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(60_000);
-      });
-
-      expect(getRecorderStopCalls()).toBe(1);
-      expect(trackStop).toHaveBeenCalledTimes(1);
-      expect(voiceService.search).toHaveBeenCalledTimes(1);
-      expect(screen.getByRole('button', { name: /speak/i })).toBeInTheDocument();
-      expect(screen.getByLabelText(/describe your doubt/i)).toHaveValue('Timed transcript');
-
-      // Manual stop clears the pending 60s timer (advancing 60s does not stop again)
-      await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: /speak/i }));
-        await Promise.resolve();
-      });
-      await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: /listening\.\.\. stop/i }));
-        await Promise.resolve();
-      });
-      expect(getRecorderStopCalls()).toBe(2);
-      expect(trackStop).toHaveBeenCalledTimes(2);
-      expect(vi.getTimerCount()).toBe(0);
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(60_000);
-      });
-      expect(getRecorderStopCalls()).toBe(2);
-      expect(trackStop).toHaveBeenCalledTimes(2);
-
-      // Unmount during active recording stops tracks and clears timer without uploading
-      await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: /speak/i }));
-        await Promise.resolve();
-      });
-      expect(screen.getByRole('button', { name: /listening\.\.\. stop/i })).toBeInTheDocument();
-
-      unmount();
-      expect(trackStop).toHaveBeenCalledTimes(3);
-      expect(getRecorderStopCalls()).toBe(3);
-      expect(voiceService.search).toHaveBeenCalledTimes(2);
-      expect(vi.getTimerCount()).toBe(0);
-    });
-
-    it('stops tracks without starting recorder if unmounted while getUserMedia is pending', async () => {
-      const { getUserMedia, getLastRecorder } = installVoiceStubs();
-      const trackStop = vi.fn();
-      let resolveStream;
-      getUserMedia.mockImplementation(
-        () => new Promise((resolve) => {
-          resolveStream = resolve;
-        }),
-      );
-
-      const { unmount } = openAskModal();
-      fireEvent.click(screen.getByRole('button', { name: /speak/i }));
-      expect(getUserMedia).toHaveBeenCalledTimes(1);
-
-      unmount();
-      await act(async () => {
-        resolveStream({ getTracks: () => [{ stop: trackStop }] });
-        await Promise.resolve();
-      });
-
-      expect(trackStop).toHaveBeenCalledTimes(1);
-      expect(getLastRecorder()).toBeNull();
-      expect(voiceService.search).not.toHaveBeenCalled();
-    });
-
-    it('guards stopRecording when recorder is already inactive', async () => {
-      const { getLastRecorder, getRecorderStopCalls } = installVoiceStubs();
+    it('appends dictated transcript to editable content textarea and caps at 1000 chars', async () => {
       openAskModal();
 
-      fireEvent.click(screen.getByRole('button', { name: /speak/i }));
-      const stopBtn = await screen.findByRole('button', { name: /listening\.\.\. stop/i });
+      act(() => {
+        lastDoubtVoiceOptions.onTranscript('  Red-Black tree rotation  ');
+      });
+      const textarea = screen.getByLabelText(/describe your doubt/i);
+      expect(textarea).toHaveValue('Red-Black tree rotation');
 
-      // Simulate recorder stopping externally before user clicks stop
-      getLastRecorder().state = 'inactive';
-      fireEvent.click(stopBtn);
-
-      expect(getRecorderStopCalls()).toBe(0);
-      expect(screen.getByRole('button', { name: /speak/i })).toBeInTheDocument();
+      act(() => {
+        lastDoubtVoiceOptions.onTranscript('x'.repeat(1050));
+      });
+      expect(textarea.value).toHaveLength(1000);
     });
 
-    it('clears the 60s max-duration notice when transcription fails', async () => {
-      vi.useFakeTimers();
-      installVoiceStubs();
-      voiceService.search.mockRejectedValue({
-        response: { data: { error: 'STT unavailable' } },
-      });
+    it('shows one-time model download progress bar, inline notice, and error states', () => {
+      mockDoubtVoiceState.isModelDownloading = true;
+      mockDoubtVoiceState.downloadProgress = 58;
+      mockDoubtVoiceState.notice = "Couldn't hear anything clearly — please try speaking again.";
+      mockDoubtVoiceState.error = 'Microphone access failed';
 
       openAskModal();
 
-      await act(async () => {
-        fireEvent.click(screen.getByRole('button', { name: /speak/i }));
-        await Promise.resolve();
+      expect(screen.getByText(/Downloading voice model \(one-time\)/i)).toBeInTheDocument();
+      expect(screen.getByText('58%')).toBeInTheDocument();
+      const statusNodes = screen.getAllByRole('status');
+      expect(statusNodes.some((el) => /58%/.test(el.textContent || ''))).toBe(true);
+      expect(statusNodes.some((el) => /couldn't hear anything clearly/i.test(el.textContent || ''))).toBe(true);
+      expect(screen.getByText('Microphone access failed')).toBeInTheDocument();
+    });
+
+    it('toggles stop when listening', () => {
+      mockDoubtVoiceState.isListening = true;
+      openAskModal();
+
+      fireEvent.click(screen.getByRole('button', { name: /listening\.\.\. stop/i }));
+      expect(mockDoubtVoiceState.stop).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses generic AI study hint copy without Sarvam branding', () => {
+      doubtHooks.useDoubts.mockReturnValue({
+        data: {
+          data: [
+            {
+              ...mockDoubts[0],
+              aiHint: '',
+              aiAssistStatus: 'pending',
+              aiAssistError: null,
+            },
+          ],
+        },
+        isLoading: false,
+        isError: false,
+        refetch: vi.fn(),
       });
 
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(60_000);
-      });
-
-      expect(screen.getByText('STT unavailable')).toBeInTheDocument();
-      expect(screen.queryByText(/maximum recording length/i)).not.toBeInTheDocument();
+      const { container } = renderComponent();
+      expect(container.textContent).not.toMatch(/sarvam/i);
     });
   });
 });

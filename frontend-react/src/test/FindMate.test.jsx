@@ -5,7 +5,23 @@ import FindMate from '../pages/FindMate';
 import * as authContext from '../context/AuthContext';
 import * as peerHooks from '../hooks/usePeerMatches';
 import { matchService } from '../services/matchService';
-import { voiceService } from '../services/voiceService';
+
+let lastVoiceOptions = null;
+const mockVoiceState = {
+  start: vi.fn(),
+  stop: vi.fn(),
+  cancel: vi.fn(),
+  isListening: false,
+  isProcessing: false,
+  isModelDownloading: false,
+  downloadProgress: 0,
+  isModelCached: false,
+  engine: 'tinyasr',
+  transcript: '',
+  error: '',
+  notice: '',
+  clearMessages: vi.fn(),
+};
 
 vi.mock('react-force-graph-2d', () => ({
   default: () => <div data-testid="force-graph-2d" />,
@@ -29,9 +45,10 @@ vi.mock('../services/chatService', () => ({
   },
 }));
 
-vi.mock('../services/voiceService', () => ({
-  voiceService: {
-    search: vi.fn(),
+vi.mock('../hooks/useVoiceInput', () => ({
+  useVoiceInput: (options) => {
+    lastVoiceOptions = options;
+    return mockVoiceState;
   },
 }));
 
@@ -39,6 +56,7 @@ vi.mock('../services/matchService', () => ({
   matchService: {
     getMatches: vi.fn(),
     sendRequest: vi.fn(),
+    searchByIntent: vi.fn(),
   },
 }));
 
@@ -199,44 +217,30 @@ describe('FindMate Component', () => {
     alertSpy.mockRestore();
   });
 
-  it('clears stale voice search results when applying filters', async () => {
-    voiceService.search.mockResolvedValue({
+  it('clears stale voice search results when applying filters and keeps transcript editable', async () => {
+    matchService.searchByIntent.mockResolvedValue({
       data: {
         transcript: 'graphs',
         detectedSkill: 'Graphs',
         matches: [{ uid: 'voice-mate', name: 'Vikram Voice', college: 'IIT Madras', teaches: ['Graphs'] }],
       },
     });
-    Object.defineProperty(navigator, 'mediaDevices', {
-      configurable: true,
-      value: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }) },
+
+    renderComponent();
+    expect(lastVoiceOptions).toBeTruthy();
+    await waitFor(() => {
+      lastVoiceOptions.onTranscript('graphs');
     });
-    const originalMediaRecorder = globalThis.MediaRecorder;
-    globalThis.MediaRecorder = class {
-      static isTypeSupported() { return true; }
-      mimeType = 'audio/webm';
-      start() { this.state = 'recording'; }
-      stop() {
-        this.state = 'inactive';
-        this.ondataavailable?.({ data: new Blob(['audio'], { type: 'audio/webm' }) });
-        this.onstop?.();
-      }
-    };
 
-    try {
-      renderComponent();
-      fireEvent.click(screen.getByRole('button', { name: /start voice search recording/i }));
-      fireEvent.click(await screen.findByRole('button', { name: /stop voice recording/i }));
-      expect(await screen.findByText('Vikram Voice')).toBeInTheDocument();
+    expect(matchService.searchByIntent).toHaveBeenCalledWith('graphs');
+    expect(await screen.findByText('Vikram Voice')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/search by voice/i)).toHaveValue('graphs');
 
-      fireEvent.click(screen.getByRole('button', { name: /show filters/i }));
-      fireEvent.click(screen.getByRole('button', { name: /apply filters/i }));
+    fireEvent.click(screen.getByRole('button', { name: /show filters/i }));
+    fireEvent.click(screen.getByRole('button', { name: /apply filters/i }));
 
-      await waitFor(() => expect(screen.queryByText('Vikram Voice')).not.toBeInTheDocument());
-      expect(screen.getByText('Siddharth Rao')).toBeInTheDocument();
-    } finally {
-      globalThis.MediaRecorder = originalMediaRecorder;
-    }
+    await waitFor(() => expect(screen.queryByText('Vikram Voice')).not.toBeInTheDocument());
+    expect(screen.getByText('Siddharth Rao')).toBeInTheDocument();
   });
 
   it('loads additional match pages when hasMore is true', async () => {
