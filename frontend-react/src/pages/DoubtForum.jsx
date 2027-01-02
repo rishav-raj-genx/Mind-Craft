@@ -821,7 +821,16 @@ const DoubtForum = () => {
     };
   }, [activeFilter, debouncedSearch, hasAdvancedQuery, sortBy, statusFilter]);
 
-  const { data: doubtsResponse, isLoading: loading, isError: queryError, refetch } = useDoubts(doubtsQueryArg);
+  const {
+    data: doubtsResponse,
+    isLoading: loading,
+    isError: queryError,
+    refetch,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+    isFetchNextPageError,
+  } = useDoubts(doubtsQueryArg);
   const posts = useMemo(() => doubtsResponse?.data || [], [doubtsResponse]);
   const displayedFilters = useMemo(
     () => (activeFilter && !FILTERS.includes(activeFilter) ? [...FILTERS, activeFilter] : FILTERS),
@@ -836,7 +845,7 @@ const DoubtForum = () => {
   const answering = addAnswer.isPending;
   const resolving = resolveDoubt.isPending;
   const accepting = acceptAnswer.isPending;
-  const fetchError = queryError ? 'Could not load doubts. Please check your connection.' : '';
+  const fetchError = queryError && !isFetchNextPageError ? 'Could not load doubts. Please check your connection.' : '';
 
   useEffect(() => {
     markForumVisited?.();
@@ -844,19 +853,24 @@ const DoubtForum = () => {
 
   const requestedDoubtId = searchParams.get('doubtId');
 
-  const requestedDoubt = useMemo(
-    () => (requestedDoubtId ? posts.find(doubt => doubt.id === requestedDoubtId) : null),
-    [posts, requestedDoubtId],
-  );
+  const dismissRequestedDoubt = () => {
+    const next = new URLSearchParams(searchParams);
+    next.delete('doubtId');
+    setSearchParams(next);
+  };
 
-  // Show the open doubt as the list has it now. An answer can move it out of the list, for example
-  // under "Unsolved"; then it is fetched by id, and the last known version shows until that arrives.
-  const listedDoubt = answeringDoubt && posts.find((doubt) => doubt.id === answeringDoubt.id);
-  if (listedDoubt && listedDoubt !== answeringDoubt) setAnsweringDoubt(listedDoubt);
-  const { data: fetchedDoubt } = useDoubt(answeringDoubt?.id, {
-    enabled: Boolean(answeringDoubt) && !listedDoubt,
+  // Show the open doubt as the list has it now. A linked doubt can be on a page that is not loaded,
+  // and an answer can move the open one out of the list, for example under "Unsolved"; then it is
+  // fetched by id, and the last known version shows until that arrives.
+  const openDoubtId = answeringDoubt?.id || requestedDoubtId;
+  const listedDoubt = openDoubtId && posts.find((doubt) => doubt.id === openDoubtId);
+  if (answeringDoubt && listedDoubt && listedDoubt !== answeringDoubt) setAnsweringDoubt(listedDoubt);
+  const { data: fetchedDoubt, error: fetchedDoubtError, refetch: refetchDoubt } = useDoubt(openDoubtId, {
+    enabled: Boolean(openDoubtId) && !loading && !listedDoubt,
   });
-  const openDoubt = listedDoubt || (answeringDoubt && fetchedDoubt) || answeringDoubt || requestedDoubt;
+  const openDoubt = listedDoubt || (openDoubtId && fetchedDoubt) || answeringDoubt;
+  // The API answers 400 for an id that is not a UUID
+  const requestedDoubtMissing = [400, 404].includes(fetchedDoubtError?.response?.status);
 
   const handleAddDoubt = async ({ title, content, tag, images = [] }) => {
     try {
@@ -986,26 +1000,36 @@ const DoubtForum = () => {
       )}
 
       {/* Deep link state banner */}
-      {requestedDoubtId && loading && (
+      {requestedDoubtId && !openDoubt && !fetchedDoubtError && (
         <div className="flex items-center gap-3 bg-purple-50 dark:bg-purple-950/30 border border-purple-200 dark:border-purple-800 text-purple-900 dark:text-purple-200 rounded-2xl px-4 py-3 text-sm font-medium animate-pulse">
           <Loader2 size={16} className="animate-spin text-focus-purple" />
           Loading linked doubt...
         </div>
       )}
-      {requestedDoubtId && !loading && !requestedDoubt && (
+      {requestedDoubtId && !openDoubt && fetchedDoubtError && (
         <div className="flex items-center justify-between bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 rounded-2xl px-4 py-3 text-sm font-medium">
-          <span>Requested doubt could not be found or may have been deleted.</span>
-          <button
-            onClick={() => {
-              const next = new URLSearchParams(searchParams);
-              next.delete('doubtId');
-              setSearchParams(next);
-            }}
-            className="underline font-semibold ml-4 hover:opacity-80 text-xs"
-            aria-label="Dismiss not-found banner"
-          >
-            Dismiss
-          </button>
+          <span>
+            {requestedDoubtMissing
+              ? 'Requested doubt could not be found or may have been deleted.'
+              : 'Could not load the linked doubt. Please check your connection.'}
+          </span>
+          <div className="flex gap-4 ml-4">
+            {!requestedDoubtMissing && (
+              <button
+                onClick={() => refetchDoubt()}
+                className="underline font-semibold hover:opacity-80 text-xs"
+              >
+                Retry
+              </button>
+            )}
+            <button
+              onClick={dismissRequestedDoubt}
+              className="underline font-semibold hover:opacity-80 text-xs"
+              aria-label="Dismiss not-found banner"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 
@@ -1180,6 +1204,22 @@ const DoubtForum = () => {
             );
           })
         )}
+        {!loading && !fetchError && hasNextPage && (
+          <div className="flex flex-col items-center gap-2 pt-2">
+            {isFetchNextPageError && (
+              <p role="alert" className="text-sm text-red-500">Could not load more doubts.</p>
+            )}
+            <button
+              type="button"
+              onClick={() => fetchNextPage()}
+              disabled={isFetchingNextPage}
+              className="inline-flex items-center gap-2 rounded-full border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 px-5 py-2.5 text-sm font-semibold text-gray-800 dark:text-white hover:border-[#7C3AED] disabled:opacity-60 disabled:cursor-not-allowed transition-colors"
+            >
+              {isFetchingNextPage && <Loader2 size={16} className="animate-spin" />}
+              {isFetchingNextPage ? 'Loading...' : 'Load More'}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Floating Action Button */}
@@ -1205,11 +1245,7 @@ const DoubtForum = () => {
           post={openDoubt}
           onClose={() => {
             setAnsweringDoubt(null);
-            if (requestedDoubtId) {
-              const next = new URLSearchParams(searchParams);
-              next.delete('doubtId');
-              setSearchParams(next);
-            }
+            if (requestedDoubtId) dismissRequestedDoubt();
           }}
           onSubmit={handleAnswerDoubt}
           onAcceptAnswer={handleAcceptAnswer}

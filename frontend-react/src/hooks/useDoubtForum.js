@@ -1,16 +1,32 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { doubtService } from '../services/doubtService';
+import { patchCachedDoubt } from '../utils/doubtCache';
 import { queryKeys } from './queryKeys';
 
 // An AI hint that is still being written is asked for again, in case the socket is down.
+// Only page 1 counts: every loaded page is fetched then, and a hint stuck on an old one would never end that.
 const pollPendingHint = (query) => {
-  const list = query.state.data?.data;
+  const list = (query.state.data?.pages?.[0] ?? query.state.data)?.data;
   return Array.isArray(list) && list.some((d) => d.aiAssistStatus === 'pending') ? 3000 : false;
 };
 
-export const useDoubts = (filter = 'All Doubts', options = {}) => useQuery({
+export const doubtPagesQuery = (filter) => ({
   queryKey: queryKeys.doubts(filter),
-  queryFn: () => doubtService.getAllDoubts(filter),
+  queryFn: ({ pageParam: offset }) => doubtService.getAllDoubts(
+    offset ? { ...(typeof filter === 'string' ? { tag: filter } : filter), offset } : filter,
+  ),
+  initialPageParam: 0,
+  getNextPageParam: ({ hasMore, offset, limit }) => (hasMore ? offset + limit : undefined),
+});
+
+// A doubt posted after page 1 was loaded pushes the last one of a page onto the next page as well.
+const joinPages = ({ pages }) => ({
+  data: [...new Map(pages.flatMap((page) => page?.data ?? []).map((doubt) => [doubt.id, doubt])).values()],
+});
+
+export const useDoubts = (filter = 'All Doubts', options = {}) => useInfiniteQuery({
+  ...doubtPagesQuery(filter),
+  select: joinPages,
   refetchInterval: pollPendingHint,
   ...options,
 });
@@ -66,22 +82,15 @@ export const useToggleDoubtUpvote = () => {
       await queryClient.cancelQueries({ queryKey: ['doubts'] });
       const previousQueries = queryClient.getQueriesData({ queryKey: ['doubts'] });
 
-      queryClient.setQueriesData({ queryKey: ['doubts'] }, (old) => {
-        if (!old || !Array.isArray(old.data)) return old;
-        let changed = false;
-        const nextData = old.data.map((doubt) => {
-          if (doubt?.id !== doubtId) return doubt;
-          changed = true;
-          const nextHasUpvoted = !doubt.hasUpvoted;
-          const currentUpvotes = typeof doubt.upvotes === 'number' ? doubt.upvotes : 0;
-          return {
-            ...doubt,
-            hasUpvoted: nextHasUpvoted,
-            upvotes: Math.max(0, currentUpvotes + (nextHasUpvoted ? 1 : -1)),
-          };
-        });
-        return changed ? { ...old, data: nextData } : old;
-      });
+      queryClient.setQueriesData({ queryKey: ['doubts'] }, (old) => patchCachedDoubt(old, doubtId, (doubt) => {
+        const nextHasUpvoted = !doubt.hasUpvoted;
+        const currentUpvotes = typeof doubt.upvotes === 'number' ? doubt.upvotes : 0;
+        return {
+          ...doubt,
+          hasUpvoted: nextHasUpvoted,
+          upvotes: Math.max(0, currentUpvotes + (nextHasUpvoted ? 1 : -1)),
+        };
+      }));
 
       return { previousQueries };
     },
