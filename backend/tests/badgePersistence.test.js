@@ -48,6 +48,15 @@ const mockPrisma = {
           badge: mockBadgesTable[ub.badgeId] || { name: ub.badgeId, level: ub.metadata?.level || 1 },
         }));
     }),
+    count: jest.fn(async ({ where }) => {
+      return mockUserBadges.filter((ub) => {
+        if (ub.userId !== where.userId) return false;
+        if (where.badgeId && ub.badgeId !== where.badgeId) return false;
+        const prefix = where.NOT?.auditWeek?.startsWith;
+        if (prefix && typeof ub.auditWeek === 'string' && ub.auditWeek.startsWith(prefix)) return false;
+        return true;
+      }).length;
+    }),
     upsert: jest.fn(async ({ where, create, update }) => {
       const key = where.userId_badgeId_auditWeek;
       const idx = mockUserBadges.findIndex(
@@ -351,4 +360,38 @@ describe('20-Badge Inventory Alignment & UserBadge Persistence', () => {
       }),
     );
   });
+  it('counts distinct weekly_warrior audit weeks so levels 2 and 3 are reachable', async () => {
+    const seedWeeks = (count) => {
+      mockUserBadges.length = 0;
+      for (let i = 0; i < count; i += 1) {
+        mockUserBadges.push({
+          userId: mockUser.id,
+          badgeId: 'weekly_warrior',
+          auditWeek: `2026-W${String(i + 1).padStart(2, '0')}`,
+          metadata: { level: 1 },
+          awardedAt: new Date(),
+        });
+      }
+      // Synthetic tier rows from recordBadgeEarned must not double-count.
+      mockUserBadges.push(
+        { userId: mockUser.id, badgeId: 'weekly_warrior', auditWeek: 'tier_lv1', metadata: { level: 1 }, awardedAt: new Date() },
+        { userId: mockUser.id, badgeId: 'weekly_warrior', auditWeek: 'tier_lv2', metadata: { level: 2 }, awardedAt: new Date() },
+      );
+    };
+
+    seedWeeks(4);
+    let result = await calculateBadges('clerk-badge-user', { persist: false });
+    expect(result.metrics.weeklyWarriorCount).toBe(4);
+    expect(result.badges.find((b) => b.id === 'weekly_warrior')).toMatchObject({ level: 2, currentValue: 4 });
+
+    seedWeeks(12);
+    result = await calculateBadges('clerk-badge-user', { persist: false });
+    expect(result.metrics.weeklyWarriorCount).toBe(12);
+    expect(result.badges.find((b) => b.id === 'weekly_warrior')).toMatchObject({ level: 3, currentValue: 12, isMaxed: true });
+
+    // Display history stays deduplicated to one weekly_warrior entry.
+    const history = await getBadgeHistory(mockUser.id);
+    expect(history.filter((h) => h.badgeId === 'weekly_warrior')).toHaveLength(1);
+  });
+
 });
