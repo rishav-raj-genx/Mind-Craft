@@ -622,5 +622,67 @@ describe('DoubtForum Component', () => {
       expect(voiceService.search).toHaveBeenCalledTimes(2);
       expect(vi.getTimerCount()).toBe(0);
     });
+
+    it('stops tracks without starting recorder if unmounted while getUserMedia is pending', async () => {
+      const { getUserMedia, getLastRecorder } = installVoiceStubs();
+      const trackStop = vi.fn();
+      let resolveStream;
+      getUserMedia.mockImplementation(
+        () => new Promise((resolve) => {
+          resolveStream = resolve;
+        }),
+      );
+
+      const { unmount } = openAskModal();
+      fireEvent.click(screen.getByRole('button', { name: /speak/i }));
+      expect(getUserMedia).toHaveBeenCalledTimes(1);
+
+      unmount();
+      await act(async () => {
+        resolveStream({ getTracks: () => [{ stop: trackStop }] });
+        await Promise.resolve();
+      });
+
+      expect(trackStop).toHaveBeenCalledTimes(1);
+      expect(getLastRecorder()).toBeNull();
+      expect(voiceService.search).not.toHaveBeenCalled();
+    });
+
+    it('guards stopRecording when recorder is already inactive', async () => {
+      const { getLastRecorder, getRecorderStopCalls } = installVoiceStubs();
+      openAskModal();
+
+      fireEvent.click(screen.getByRole('button', { name: /speak/i }));
+      const stopBtn = await screen.findByRole('button', { name: /listening\.\.\. stop/i });
+
+      // Simulate recorder stopping externally before user clicks stop
+      getLastRecorder().state = 'inactive';
+      fireEvent.click(stopBtn);
+
+      expect(getRecorderStopCalls()).toBe(0);
+      expect(screen.getByRole('button', { name: /speak/i })).toBeInTheDocument();
+    });
+
+    it('clears the 60s max-duration notice when transcription fails', async () => {
+      vi.useFakeTimers();
+      installVoiceStubs();
+      voiceService.search.mockRejectedValue({
+        response: { data: { error: 'STT unavailable' } },
+      });
+
+      openAskModal();
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /speak/i }));
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      expect(screen.getByText('STT unavailable')).toBeInTheDocument();
+      expect(screen.queryByText(/maximum recording length/i)).not.toBeInTheDocument();
+    });
   });
 });

@@ -366,6 +366,10 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
         return;
       }
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (isUnmountingRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       const options = recorderFormat.mimeType ? { mimeType: recorderFormat.mimeType } : undefined;
       const mediaRecorder = new MediaRecorder(stream, options);
       mediaRecorderRef.current = mediaRecorder;
@@ -421,10 +425,15 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
 
   const stopRecording = () => {
     clearRecordingTimer();
-    if (mediaRecorderRef.current && recording) {
-      mediaRecorderRef.current.stop();
-      setRecording(false);
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+      } catch {
+        stopMediaTracks();
+      }
     }
+    setRecording(false);
   };
 
   const handleVoiceToText = async (audioBlob, fileName) => {
@@ -450,6 +459,7 @@ const AddDoubtModal = ({ onClose, onSubmit, loading }) => {
       });
     } catch (err) {
       console.error('Voice to text failed:', err);
+      setVoiceNotice('');
       setError(err.response?.data?.error || 'Voice to text failed. Please try typing.');
     } finally {
       setProcessingVoice(false);
