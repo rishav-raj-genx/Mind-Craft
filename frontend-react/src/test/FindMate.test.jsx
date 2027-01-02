@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import FindMate from '../pages/FindMate';
@@ -241,6 +241,181 @@ describe('FindMate Component', () => {
 
     await waitFor(() => expect(screen.queryByText('Vikram Voice')).not.toBeInTheDocument());
     expect(screen.getByText('Siddharth Rao')).toBeInTheDocument();
+  });
+
+  const deferred = () => {
+    let resolve, reject;
+    const promise = new Promise((onResolve, onReject) => {
+      resolve = onResolve;
+      reject = onReject;
+    });
+    return { promise, resolve, reject };
+  };
+
+  const emitVoiceSearch = async (transcript = 'graphs', expectedCalls = 1) => {
+    await act(async () => {
+      // Do not await the intent request: the test controls its completion.
+      void lastVoiceOptions.onTranscript(transcript);
+    });
+    expect(matchService.searchByIntent).toHaveBeenCalledTimes(expectedCalls);
+    expect(matchService.searchByIntent).toHaveBeenLastCalledWith(transcript);
+  };
+
+  const voiceReply = (transcript = 'graphs', name = 'Late Voice Result') => ({
+    data: {
+      transcript,
+      detectedSkill: 'Graphs',
+      matches: [{ uid: `voice-${name}`, name, college: 'IIT Madras', teaches: ['Graphs'] }],
+    },
+  });
+
+  const expectNoLateVoice = () => {
+    expect(screen.queryByText('Late Voice Result')).not.toBeInTheDocument();
+    expect(screen.queryByText('Detected: Graphs')).not.toBeInTheDocument();
+  };
+
+  it('keeps a newer typed search when an older voice response finishes', async () => {
+    const pending = deferred();
+    matchService.searchByIntent.mockReturnValueOnce(pending.promise);
+    renderComponent();
+    await emitVoiceSearch();
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'Calculus' } });
+    await act(async () => pending.resolve(voiceReply()));
+    expect(input).toHaveValue('Calculus');
+    expectNoLateVoice();
+    await waitFor(() => expect(peerHooks.useSearchUsers).toHaveBeenCalledWith('Calculus'));
+    expect(await screen.findByText('Ananya Sharma')).toBeInTheDocument();
+  });
+
+  it('ignores a late voice response when its transcript is explicitly submitted as text', async () => {
+    const pending = deferred();
+    matchService.searchByIntent.mockReturnValueOnce(pending.promise);
+    renderComponent();
+    await emitVoiceSearch('Calculus');
+    const input = screen.getByRole('textbox');
+    expect(input).toHaveValue('Calculus');
+    fireEvent.submit(input.closest('form'));
+    await act(async () => pending.resolve(voiceReply()));
+    expect(input).toHaveValue('Calculus');
+    expectNoLateVoice();
+    await waitFor(() => expect(peerHooks.useSearchUsers).toHaveBeenCalledWith('Calculus'));
+  });
+
+  it.each(['Apply Filters', 'Clear All'])('ignores a late voice result after %s', async (action) => {
+    const pending = deferred();
+    matchService.searchByIntent.mockReturnValueOnce(pending.promise);
+    renderComponent();
+    await emitVoiceSearch();
+    fireEvent.click(screen.getByRole('button', { name: /show filters/i }));
+    fireEvent.change(screen.getByLabelText('College'), { target: { value: 'BITS Pilani' } });
+    fireEvent.click(screen.getByRole('button', { name: action }));
+    await act(async () => pending.resolve(voiceReply()));
+    expect(screen.getByRole('textbox')).toHaveValue('');
+    expectNoLateVoice();
+    expect(screen.getByText('Ananya Sharma')).toBeInTheDocument();
+  });
+
+  it('stops showing the voice loading state immediately when text search takes over', async () => {
+    const pending = deferred();
+    matchService.searchByIntent.mockReturnValueOnce(pending.promise);
+    renderComponent();
+    await emitVoiceSearch();
+    expect(screen.getByText('Finding the perfect matches...')).toBeInTheDocument();
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Calculus' } });
+    expect(screen.queryByText('Finding the perfect matches...')).not.toBeInTheDocument();
+    await act(async () => pending.resolve(voiceReply()));
+  });
+
+  it('does not show a stale voice error after a newer search', async () => {
+    const pending = deferred();
+    matchService.searchByIntent.mockReturnValueOnce(pending.promise);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      renderComponent();
+      await emitVoiceSearch();
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Calculus' } });
+      const error = new Error('old request failed');
+      await act(async () => pending.reject(error));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(errorSpy).not.toHaveBeenCalledWith('Voice intent search failed:', error);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('does not consume a completed voice response after unmount', async () => {
+    const pending = deferred();
+    matchService.searchByIntent.mockReturnValueOnce(pending.promise);
+    const getData = vi.fn(() => voiceReply().data);
+    const { unmount } = renderComponent();
+    await emitVoiceSearch();
+    unmount();
+    await act(async () => pending.resolve(Object.defineProperty({}, 'data', { get: getData })));
+    expect(getData).not.toHaveBeenCalled();
+  });
+
+  it('discards a rejected voice search after unmount without logging it', async () => {
+    const pending = deferred();
+    matchService.searchByIntent.mockReturnValueOnce(pending.promise);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { unmount } = renderComponent();
+      await emitVoiceSearch();
+      unmount();
+      const error = new Error('request failed after unmount');
+      await act(async () => pending.reject(error));
+      expect(errorSpy).not.toHaveBeenCalledWith('Voice intent search failed:', error);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('still reports an error from the current voice search', async () => {
+    const pending = deferred();
+    matchService.searchByIntent.mockReturnValueOnce(pending.promise);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      renderComponent();
+      await emitVoiceSearch();
+      await act(async () => pending.reject(new Error('current search failed')));
+      expect(screen.getByRole('alert')).toHaveTextContent('Voice search failed. Please edit the query or try text search.');
+      expect(screen.queryByText('Finding the perfect matches...')).not.toBeInTheDocument();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('ignores a late voice response after an active filter chip is removed', async () => {
+    const pending = deferred();
+    matchService.searchByIntent.mockReturnValueOnce(pending.promise);
+    renderComponent();
+    fireEvent.click(screen.getByRole('button', { name: /show filters/i }));
+    fireEvent.change(screen.getByLabelText('College'), { target: { value: 'BITS Pilani' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply Filters' }));
+    await emitVoiceSearch();
+    const chip = screen.getAllByText('BITS Pilani').find((element) => element.querySelector('svg.lucide-x'));
+    expect(chip).toBeDefined();
+    fireEvent.click(chip.querySelector('svg.lucide-x'));
+    await act(async () => pending.resolve(voiceReply()));
+    expect(screen.getByRole('textbox')).toHaveValue('');
+    expectNoLateVoice();
+    expect(screen.getByText('Siddharth Rao')).toBeInTheDocument();
+  });
+
+  it('does not let an older voice request hide a newer request loading state', async () => {
+    const first = deferred();
+    const second = deferred();
+    matchService.searchByIntent.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    renderComponent();
+    await emitVoiceSearch('graphs');
+    await emitVoiceSearch('new request', 2);
+    await act(async () => first.resolve(voiceReply()));
+    expect(screen.getByText('Finding the perfect matches...')).toBeInTheDocument();
+    expectNoLateVoice();
+    await act(async () => second.resolve(voiceReply('new request', 'Current Voice Result')));
+    expect(await screen.findByText('Current Voice Result')).toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveValue('new request');
   });
 
   it('loads additional match pages when hasMore is true', async () => {
