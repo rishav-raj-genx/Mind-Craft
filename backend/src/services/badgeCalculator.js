@@ -397,6 +397,7 @@ async function calculateBadges(uid, { persist = true, user: providedUser = null,
     acceptedMatchesCount,
     streakData,
     initialBadgeHistory,
+    weeklyWarriorCount,
   ] = await Promise.all([
     getSessionMetrics(user.id).catch(() => ({
       totalSessions: 0,
@@ -432,9 +433,21 @@ async function calculateBadges(uid, { persist = true, user: providedUser = null,
           longestStreak: user.longestStreak || 0,
         })),
     getBadgeHistory(user.id).catch(() => []),
+    // Count actual weekly audit wins directly: getBadgeHistory deduplicates
+    // by badgeId for display, so deriving this from it caps the count at 1
+    // and makes Weekly Warrior levels 2 (4 weeks) and 3 (12 weeks)
+    // unreachable. Exclude synthetic tier_lv* rows from recordBadgeEarned.
+    prisma.userBadge?.count
+      ? prisma.userBadge.count({
+          where: {
+            userId: user.id,
+            badgeId: 'weekly_warrior',
+            NOT: { auditWeek: { startsWith: 'tier_lv' } },
+          },
+        }).catch(() => 0)
+      : Promise.resolve(0),
   ]);
 
-  const weeklyWarriorCount = initialBadgeHistory.filter((h) => h.badgeId === 'weekly_warrior').length;
   const effectiveSessions = Math.max(sessionMetrics.totalSessions, user.totalSessions || 0);
   const effectiveRating = Number(user.averageRating) || 0;
 
